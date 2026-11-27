@@ -64,6 +64,9 @@ class GenerateComicKFXDialog(QDialog):
 
         return None
 
+    def auto_crop_comic_page(self):
+        return self.ui.checkBox_auto_crop.isChecked()
+
     def reading_order(self) -> Literal["RTL", "LTR"]:
         if self.ui.radioButton_rtl.isChecked():
             return "RTL"
@@ -110,6 +113,7 @@ class ComicKfxWorker(QThread):
                         split_page_order=self.options["split_page_order"],
                         page_spread_previews=True,
                         max_width=self.options["max_width"],
+                        auto_crop_comic_page=self.options["auto_crop_comic_page"],
                         cde_content_type=self.options["content_type"],
                         layout_view="virtual",
                         book_title=mi.title,
@@ -224,6 +228,7 @@ class GenerateComicKFX(InterfaceAction):
                 ),
                 "content_type": dialog.content_type(),
                 "max_width": dialog.max_width(),
+                "auto_crop_comic_page": dialog.auto_crop_comic_page(),
             }
 
             runtime_lib_path = self._get_lib_path()
