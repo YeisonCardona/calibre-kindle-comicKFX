@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>603</width>
-    <height>647</height>
+    <height>667</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -26,9 +26,6 @@
    </item>
    <item>
     <layout class="QHBoxLayout" name="horizontalLayout_2">
-     <property name="topMargin">
-      <number>24</number>
-     </property>
      <item>
       <widget class="QGroupBox" name="groupBox">
        <property name="title">
@@ -188,6 +185,43 @@
         </property>
         <property name="checked">
          <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="groupBox_3">
+     <property name="title">
+      <string>Experimental:</string>
+     </property>
+     <layout class="QGridLayout" name="gridLayout_4">
+      <item row="0" column="0">
+       <widget class="QLabel" name="label_2">
+        <property name="font">
+         <font>
+          <italic>true</italic>
+         </font>
+        </property>
+        <property name="text">
+         <string>These experimental features may cause improper page rendering or unintended cropping on certain pages.</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+        <property name="margin">
+         <number>8</number>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="0">
+       <widget class="QCheckBox" name="checkBox_auto_crop">
+        <property name="toolTip">
+         <string>Automatically crop comic pages while preserving aspect ratio and filtering bottom page numbers.</string>
+        </property>
+        <property name="text">
+         <string>Auto-crop comic page</string>
         </property>
        </widget>
       </item>
