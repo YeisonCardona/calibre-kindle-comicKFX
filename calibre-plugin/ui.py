@@ -1,30 +1,32 @@
 import os
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Literal
 
+from calibre.gui2 import error_dialog, info_dialog
 from calibre.gui2.actions import InterfaceAction
-from calibre.gui2 import info_dialog, error_dialog
-
 from qt.core import (
-    QDialog,
-    QVBoxLayout,
-    QLabel,
-    QRadioButton,
-    QDialogButtonBox,
     QButtonGroup,
-    QIcon,
-    QPixmap,
+    QDialog,
+    QDialogButtonBox,
     QGroupBox,
-    QThread,
-    pyqtSignal,
-    QSpinBox,
     QHBoxLayout,
+    QIcon,
+    QLabel,
+    QPixmap,
+    QRadioButton,
+    QSpinBox,
+    QThread,
+    QVBoxLayout,
+    pyqtSignal,
 )
 
-
 from .dialog_ui import Ui_Dialog
+
+MAX_PARALLEL_WORKERS = 6
 
 
 class GenerateComicKFXDialog(QDialog):
@@ -82,16 +84,68 @@ class ComicKfxWorker(QThread):
     progress_updated = pyqtSignal(str)
     finished = pyqtSignal(bool, str)
 
-    def __init__(self, db, cbz_items, options, runtime_lib_path):
+    def __init__(
+        self,
+        db,
+        cbz_items,
+        options,
+        runtime_lib_path,
+        max_workers: int = MAX_PARALLEL_WORKERS,
+    ):
         super().__init__()
         self.db = db
         self.cbz_items = cbz_items  # List of tuples: (book_id, cbz_path)
         self.options = options
         self.runtime_lib_path = runtime_lib_path
+        self.max_workers = max_workers
+        self._db_lock = threading.Lock()
+        self._signal_lock = threading.Lock()
 
     def _prepare_runtime_libraries(self):
         if self.runtime_lib_path not in sys.path:
             sys.path.insert(0, self.runtime_lib_path)
+
+    def _emit_progress(self, message: str):
+        with self._signal_lock:
+            self.progress_updated.emit(message)
+
+    def _convert_single_item(
+        self, convert_to_kfx, idx: int, total: int, book_id: int, cbz_file: str
+    ):
+        with self._db_lock:
+            mi = self.db.get_metadata(book_id)
+            book_title = mi.title
+            book_author = ", ".join(mi.authors)
+            book_publisher = mi.publisher
+
+        self._emit_progress(f"Converting ({idx}/{total}): {book_title}")
+
+        with tempfile.TemporaryDirectory(prefix="comic_kfx_") as tmp:
+            tmp_path = Path(tmp)
+
+            convert_to_kfx(
+                Path(cbz_file),
+                kfx_output_dir=tmp_path,
+                page_progression=self.options["page_progression"],
+                split_page_order=self.options["split_page_order"],
+                page_spread_previews=True,
+                max_width=self.options["max_width"],
+                auto_crop_comic_page=self.options["auto_crop_comic_page"],
+                cde_content_type=self.options["content_type"],
+                layout_view="virtual",
+                book_title=book_title,
+                book_author=book_author,
+                book_publisher=book_publisher,
+            )
+
+            kfx_file = next(tmp_path.rglob("*.kfx"), None)
+            if not kfx_file:
+                raise FileNotFoundError(f"No KFX file generated for '{book_title}'.")
+
+            with self._db_lock:
+                self.db.add_format(book_id, "KFX", kfx_file, replace=True)
+
+        return book_title
 
     def run(self):
         try:
@@ -99,37 +153,40 @@ class ComicKfxWorker(QThread):
             from kckfxgen.pipeline import convert_to_kfx
 
             total = len(self.cbz_items)
-            for idx, (book_id, cbz_file) in enumerate(self.cbz_items, 1):
-                mi = self.db.get_metadata(book_id)
-                self.progress_updated.emit(f"Converting ({idx}/{total}): {mi.title}")
+            if total == 0:
+                self.finished.emit(True, "No CBZ files to convert.")
+                return
 
-                with tempfile.TemporaryDirectory(prefix="comic_kfx_") as tmp:
-                    tmp_path = Path(tmp)
+            errors = []
+            with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+                futures = {
+                    executor.submit(
+                        self._convert_single_item,
+                        convert_to_kfx,
+                        idx,
+                        total,
+                        book_id,
+                        cbz_file,
+                    ): (book_id, cbz_file)
+                    for idx, (book_id, cbz_file) in enumerate(self.cbz_items, 1)
+                }
 
-                    convert_to_kfx(
-                        Path(cbz_file),
-                        kfx_output_dir=tmp_path,
-                        page_progression=self.options["page_progression"],
-                        split_page_order=self.options["split_page_order"],
-                        page_spread_previews=True,
-                        max_width=self.options["max_width"],
-                        auto_crop_comic_page=self.options["auto_crop_comic_page"],
-                        cde_content_type=self.options["content_type"],
-                        layout_view="virtual",
-                        book_title=mi.title,
-                        book_author=", ".join(mi.authors),
-                        book_publisher=mi.publisher,
-                    )
+                for future in as_completed(futures):
+                    _, cbz_file = futures[future]
+                    try:
+                        future.result()
+                    except Exception as exc:
+                        errors.append(f"{Path(cbz_file).name}: {exc}")
 
-                    kfx_file = next(tmp_path.rglob("*.kfx"), None)
-                    if kfx_file:
-                        self.db.add_format(book_id, "KFX", kfx_file, replace=True)
-                    else:
-                        raise FileNotFoundError(
-                            f"No KFX file generated for '{mi.title}'."
-                        )
-
-            self.finished.emit(True, "All KFX files have been generated successfully.")
+            if errors:
+                self.finished.emit(
+                    False,
+                    "Some conversions failed:\n" + "\n".join(errors),
+                )
+            else:
+                self.finished.emit(
+                    True, "All KFX files have been generated successfully."
+                )
         except Exception as e:
             self.finished.emit(False, str(e))
 
@@ -144,6 +201,10 @@ class GenerateComicKFX(InterfaceAction):
         "Generate optimized KFX for comics",
         None,
     )
+
+    def __init__(self, gui, site_customization):
+        super().__init__(gui, site_customization)
+        self._active_workers = set()
 
     def _get_lib_path(self):
         plugin_dir = os.path.dirname(os.path.abspath(__file__))
@@ -220,7 +281,6 @@ class GenerateComicKFX(InterfaceAction):
         )
 
         if dialog.exec() == QDialog.DialogCode.Accepted:
-
             options = {
                 "page_progression": "rtl" if dialog.reading_order() == "RTL" else "ltr",
                 "split_page_order": (
@@ -233,19 +293,34 @@ class GenerateComicKFX(InterfaceAction):
 
             runtime_lib_path = self._get_lib_path()
 
-            # Disable UI action or lock interaction if desired, and start the background thread
+            self.qaction.setEnabled(False)
             self.gui.status_bar.showMessage("Preparing KFX conversion worker...")
 
-            self.worker = ComicKfxWorker(db, cbz_items, options, runtime_lib_path)
-            self.worker.progress_updated.connect(self.on_progress_updated)
-            self.worker.finished.connect(self.on_finished)
-            self.worker.start()
+            worker = ComicKfxWorker(
+                db=db,
+                cbz_items=cbz_items,
+                options=options,
+                runtime_lib_path=runtime_lib_path,
+                max_workers=MAX_PARALLEL_WORKERS,
+            )
+            self._active_workers.add(worker)
+            worker.progress_updated.connect(self.on_progress_updated)
+            worker.finished.connect(
+                lambda success, message, w=worker: self.on_finished(success, message, w)
+            )
+            worker.start()
 
     def on_progress_updated(self, message):
         self.gui.status_bar.showMessage(message)
 
-    def on_finished(self, success, message):
+    def on_finished(self, success, message, worker=None):
         self.gui.status_bar.clearMessage()
+        self.qaction.setEnabled(True)
+
+        if worker is not None:
+            self._active_workers.discard(worker)
+            worker.deleteLater()
+
         if success:
             info_dialog(self.gui, "Generate Comic KFX", message, show=True)
             self.gui.library_view.model().reset()
