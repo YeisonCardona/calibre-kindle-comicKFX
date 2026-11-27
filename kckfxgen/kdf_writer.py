@@ -21,6 +21,7 @@ from amazon.ion.core import IonType
 from amazon.ion.simple_types import IonPyDict, IonPyText
 from amazon.ion.symbols import SymbolTableCatalog, shared_symbol_table
 from PIL import Image
+import numpy as np
 
 from .epub_collect import EPUBMetadata
 from .rainbow_artifacts_eraser import gpu_runtime_status
@@ -197,9 +198,195 @@ def _sniff_jpeg_png_format(raw: bytes, suffix: str) -> str | None:
 #     return raw, fmt, w, h
 
 
+def _find_active_spans(
+    activity: np.ndarray, min_activity: float, min_gap: int
+) -> list[tuple[int, int]]:
+    """Return contiguous (start, end) index spans where activity exceeds min_activity."""
+    active = activity > min_activity
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    gap_count = 0
+
+    for idx, is_active in enumerate(active):
+        if is_active:
+            if start is None:
+                start = idx
+            gap_count = 0
+        elif start is not None:
+            gap_count += 1
+            if gap_count > min_gap:
+                end = idx - gap_count
+                if end >= start:
+                    spans.append((start, end))
+                start = None
+                gap_count = 0
+
+    if start is not None:
+        spans.append((start, len(active) - 1 - gap_count))
+
+    return spans
+
+
+def _filter_page_number_span(
+    spans: list[tuple[int, int]],
+    row_activity: np.ndarray,
+    total_height: int,
+    max_span_ratio: float = 0.04,
+    min_gap_ratio: float = 0.02,
+    max_activity_ratio: float = 0.25,
+) -> list[tuple[int, int]]:
+    """Drop small, isolated bottom-margin spans likely corresponding to a page number."""
+    if len(spans) <= 1:
+        return spans
+
+    main_peak = float(np.max(row_activity))
+    if main_peak <= 0.0:
+        return spans
+
+    filtered = list(spans)
+    while len(filtered) > 1:
+        _, prev_end = filtered[-2]
+        curr_start, curr_end = filtered[-1]
+
+        span_height = curr_end - curr_start + 1
+        gap_height = curr_start - prev_end - 1
+        span_peak = float(np.max(row_activity[curr_start : curr_end + 1]))
+
+        is_small = span_height <= total_height * max_span_ratio
+        is_isolated = gap_height >= total_height * min_gap_ratio
+        is_low_density = span_peak <= main_peak * max_activity_ratio
+
+        if is_small and is_isolated and is_low_density:
+            filtered.pop()
+        else:
+            break
+
+    return filtered
+
+
+def _fit_box_to_aspect_ratio(
+    box: tuple[int, int, int, int],
+    target_ratio: float,
+    img_width: int,
+    img_height: int,
+) -> tuple[int, int, int, int]:
+    """Expand or adjust (left, top, right, bottom) to match target_ratio within image bounds."""
+    left, top, right, bottom = [float(v) for v in box]
+    width = max(1.0, right - left)
+    height = max(1.0, bottom - top)
+    current_ratio = width / height
+
+    if current_ratio < target_ratio:
+        desired_width = min(float(img_width), height * target_ratio)
+        delta = desired_width - width
+        left -= delta / 2.0
+        right += delta / 2.0
+    elif current_ratio > target_ratio:
+        desired_height = min(float(img_height), width / target_ratio)
+        delta = desired_height - height
+        top -= delta / 2.0
+        bottom += delta / 2.0
+
+    if left < 0.0:
+        right = min(float(img_width), right - left)
+        left = 0.0
+    if right > float(img_width):
+        left = max(0.0, left - (right - float(img_width)))
+        right = float(img_width)
+
+    if top < 0.0:
+        bottom = min(float(img_height), bottom - top)
+        top = 0.0
+    if bottom > float(img_height):
+        top = max(0.0, top - (bottom - float(img_height)))
+        bottom = float(img_height)
+
+    final_w = right - left
+    final_h = bottom - top
+    if final_w / max(1.0, final_h) < target_ratio:
+        center_h = (top + bottom) / 2.0
+        new_h = min(float(img_height), final_w / target_ratio)
+        top = max(0.0, center_h - new_h / 2.0)
+        bottom = min(float(img_height), top + new_h)
+    elif final_w / max(1.0, final_h) > target_ratio:
+        center_w = (left + right) / 2.0
+        new_w = min(float(img_width), final_h * target_ratio)
+        left = max(0.0, center_w - new_w / 2.0)
+        right = min(float(img_width), left + new_w)
+
+    x0 = max(0, min(img_width - 1, int(round(left))))
+    y0 = max(0, min(img_height - 1, int(round(top))))
+    x1 = max(x0 + 1, min(img_width, int(round(right))))
+    y1 = max(y0 + 1, min(img_height, int(round(bottom))))
+    return (x0, y0, x1, y1)
+
+
+def _autocrop_bytes(
+    raw: bytes,
+    fmt: str,
+    ink_threshold: int = 200,
+    padding: int = 8,
+    min_gap: int = 6,
+) -> bytes:
+    """Autocrop raw image bytes while preserving aspect ratio and filtering page numbers."""
+    with Image.open(io.BytesIO(raw)) as src_img:
+        src_img.load()
+        orig_width, orig_height = src_img.size
+        target_ratio = orig_width / orig_height
+
+        gray = np.asarray(src_img.convert("L"), dtype=np.uint8)
+        ink_mask = gray < ink_threshold
+
+        row_activity = ink_mask.mean(axis=1)
+        row_spans = _find_active_spans(
+            row_activity, min_activity=0.005, min_gap=min_gap
+        )
+        valid_row_spans = _filter_page_number_span(
+            row_spans,
+            row_activity=row_activity,
+            total_height=orig_height,
+        )
+
+        if valid_row_spans:
+            top = max(0, valid_row_spans[0][0] - padding)
+            bottom = min(orig_height, valid_row_spans[-1][1] + 1 + padding)
+        else:
+            top, bottom = 0, orig_height
+
+        col_activity = ink_mask[top:bottom, :].mean(axis=0)
+        col_spans = _find_active_spans(
+            col_activity, min_activity=0.005, min_gap=min_gap
+        )
+
+        if col_spans:
+            left = max(0, col_spans[0][0] - padding)
+            right = min(orig_width, col_spans[-1][1] + 1 + padding)
+        else:
+            left, right = 0, orig_width
+
+        crop_box = _fit_box_to_aspect_ratio(
+            box=(left, top, right, bottom),
+            target_ratio=target_ratio,
+            img_width=orig_width,
+            img_height=orig_height,
+        )
+
+        cropped = src_img.crop(crop_box)
+        buffer = io.BytesIO()
+        if fmt.lower() in ("jpg", "jpeg"):
+            if cropped.mode not in ("RGB", "L"):
+                cropped = cropped.convert("RGB")
+            cropped.save(buffer, format="JPEG", quality=95, optimize=True)
+        else:
+            cropped.save(buffer, format="PNG", optimize=True)
+
+        return buffer.getvalue()
+
+
 def _read_raster_passthrough(
     path: Path,
     max_width: int | None = None,
+    auto_crop_comic_page: bool = False,
 ) -> tuple[bytes, str, int, int]:
     """Lee JPEG/PNG y reduce su ancho máximo conservando la proporción."""
     raw = path.read_bytes()
@@ -207,6 +394,9 @@ def _read_raster_passthrough(
 
     if fmt is None:
         raise ValueError(f"内页仅支持 JPEG/PNG: {path}")
+
+    if auto_crop_comic_page:
+        raw = _autocrop_bytes(raw=raw, fmt=fmt)
 
     with Image.open(io.BytesIO(raw)) as im:
         im.load()
@@ -306,10 +496,12 @@ def _load_page_raster_for_kdf(
     erase_colorsoft_rainbow: bool,
     rainbow_use_gpu: bool = False,
     max_width: int | None = None,
+    auto_crop_comic_page: bool = False,
 ) -> tuple[bytes, str, int, int]:
     image_bytes, ion_fmt, im_width, im_height = _read_raster_passthrough(
         image_path,
         max_width=max_width,
+        auto_crop_comic_page=auto_crop_comic_page,
     )
     if ion_fmt == "png":
         logger.debug("[kdf] 内嵌 KFX：PNG→JPEG %s", image_path.name)
@@ -379,6 +571,7 @@ class ImageKdfWriter:
         layout_view: Literal["fixed", "virtual"] = "fixed",
         virtual_panel_axis: Literal["vertical", "horizontal"] = "vertical",
         max_width: int | None = None,
+        auto_crop_comic_page: bool = False,
     ) -> None:
         self.res_dir = db_path.parent / "res"
         cover_idx = (
@@ -516,6 +709,7 @@ class ImageKdfWriter:
                                     ),
                                     rainbow_use_gpu=rainbow_use_gpu,
                                     max_width=max_width,
+                                    auto_crop_comic_page=auto_crop_comic_page,
                                 )
                             )
                             authoring_aux_ids.extend(aux_ids)
@@ -533,6 +727,7 @@ class ImageKdfWriter:
                                     ),
                                     rainbow_use_gpu=rainbow_use_gpu,
                                     max_width=max_width,
+                                    auto_crop_comic_page=auto_crop_comic_page,
                                 )
                             )
                         section_ids.append(section_id)
@@ -558,6 +753,7 @@ class ImageKdfWriter:
                                 preloaded_raster=pr,
                                 rainbow_use_gpu=rainbow_use_gpu,
                                 max_width=max_width,
+                                auto_crop_comic_page=auto_crop_comic_page,
                             )
                         )
                         authoring_aux_ids.append(aux_id)
@@ -569,6 +765,7 @@ class ImageKdfWriter:
                             preloaded_raster=pr,
                             rainbow_use_gpu=rainbow_use_gpu,
                             max_width=max_width,
+                            auto_crop_comic_page=auto_crop_comic_page,
                         )
                     section_ids.append(section_id)
                     all_structure_ids[section_id] = spm_list
@@ -883,6 +1080,7 @@ __SPREAD_FEATURE__
         preloaded_rasters: list[tuple[bytes, str, int, int] | None] | None,
         rainbow_use_gpu: bool,
         max_width: int | None,
+        auto_crop_comic_page: bool,
     ) -> tuple[str, list[tuple[str, int]], list[str], list[str]]:
         """Write two page images as one KDF ``page_spread`` reading section."""
         if len(image_paths) != 2:
@@ -911,6 +1109,7 @@ __SPREAD_FEATURE__
                     erase_colorsoft_rainbow=erase_colorsoft_rainbow,
                     rainbow_use_gpu=rainbow_use_gpu,
                     max_width=max_width,
+                    auto_crop_comic_page=auto_crop_comic_page,
                 )
             else:
                 image_bytes, ion_fmt, width, height = preloaded
@@ -1079,6 +1278,7 @@ __SPREAD_FEATURE__
         preloaded_raster: tuple[bytes, str, int, int] | None = None,
         rainbow_use_gpu: bool = False,
         max_width: int | None = None,
+        auto_crop_comic_page: bool = False,
     ) -> tuple[str, list[tuple[str, int]], str, str]:
         """虚拟视图（对齐 Kindle Create）：页模板 ``virtual_panel: enabled``、SPM 三槽、中层 ``layout: vertical|horizontal``。"""
         assert self.res_dir is not None
@@ -1091,6 +1291,7 @@ __SPREAD_FEATURE__
                 erase_colorsoft_rainbow=erase_colorsoft_rainbow,
                 rainbow_use_gpu=rainbow_use_gpu,
                 max_width=max_width,
+                auto_crop_comic_page=auto_crop_comic_page,
             )
 
         axis_ion = "vertical" if virtual_panel_axis == "vertical" else "horizontal"
@@ -1257,6 +1458,7 @@ __SPREAD_FEATURE__
         preloaded_raster: tuple[bytes, str, int, int] | None = None,
         rainbow_use_gpu: bool = False,
         max_width: int | None = None,
+        auto_crop_comic_page: bool = False,
     ) -> tuple[str, list[tuple[str, int]], str]:
         assert self.res_dir is not None
         if preloaded_raster is not None:
@@ -1268,6 +1470,7 @@ __SPREAD_FEATURE__
                 erase_colorsoft_rainbow=erase_colorsoft_rainbow,
                 rainbow_use_gpu=rainbow_use_gpu,
                 max_width=max_width,
+                auto_crop_comic_page=auto_crop_comic_page,
             )
 
         section_id = self.create_fragment_id("c")
