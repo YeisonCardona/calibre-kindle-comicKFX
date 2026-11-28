@@ -325,7 +325,7 @@ def _autocrop_bytes(
     raw: bytes,
     fmt: str,
     ink_threshold: int = 200,
-    padding: int = 8,
+    padding: int = 4,
     min_gap: int = 6,
     min_activity: float = 0.002,
 ) -> bytes:
