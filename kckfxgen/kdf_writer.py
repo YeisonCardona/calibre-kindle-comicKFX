@@ -232,7 +232,7 @@ def _filter_page_number_span(
     row_activity: np.ndarray,
     total_height: int,
     max_span_ratio: float = 0.04,
-    min_gap_ratio: float = 0.02,
+    min_gap_ratio: float = 0.005,
     max_activity_ratio: float = 0.25,
 ) -> list[tuple[int, int]]:
     """Drop small, isolated bottom-margin spans likely corresponding to a page number."""
