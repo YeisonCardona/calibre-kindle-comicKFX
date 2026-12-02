@@ -59,6 +59,21 @@ A configuration window will open, allowing you to select the reading direction:
 
 ![Configuration window](assets/gckfx_window.png)
 
+## Experimental Features
+
+- **Trim whitespace (keep page proportions):** BLA VLA VLA
+- **Trim whitespace (fill target screen proportions)** BLA VLA VLA
+
+## Experimental Features
+
+> **Warning:** These features are experimental and may cause rendering glitches, clipped artwork, or unexpected framing
+> on certain pages.
+
+- **Trim whitespace (keep page proportions):** Removes outer margins around page content while keeping each page's
+  original aspect ratio intact.
+- **Trim whitespace (fill target screen proportions):** Removes outer margins and adapts the crop box to the target
+  device's aspect ratio to maximize screen utilization, at the risk of tighter edge cropping.
+
 ## The Result
 
 **Single-page layouts**

@@ -6,14 +6,14 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>603</width>
-    <height>667</height>
+    <width>642</width>
+    <height>742</height>
    </rect>
   </property>
   <property name="windowTitle">
    <string>Generate Comic KFX</string>
   </property>
-  <layout class="QVBoxLayout" name="verticalLayout">
+  <layout class="QVBoxLayout" name="verticalLayout" stretch="0,1,0,0,0,0">
    <item>
     <widget class="QLabel" name="label">
      <property name="text">
@@ -35,14 +35,14 @@
         <item row="1" column="0">
          <widget class="QRadioButton" name="radioButton_ltr">
           <property name="text">
-           <string>LTR (Left to Right, Western comics)</string>
+           <string>LTR (Left-to-Right, Western comics)</string>
           </property>
          </widget>
         </item>
         <item row="0" column="0">
          <widget class="QRadioButton" name="radioButton_rtl">
           <property name="text">
-           <string>RTL (Right to Left, Asian comics)</string>
+           <string>RTL (Right-to-Left, manga / Asian comics)</string>
           </property>
           <property name="checked">
            <bool>true</bool>
@@ -94,12 +94,38 @@
         <item>
          <widget class="QRadioButton" name="radioButton_custom">
           <property name="text">
-           <string>Custom width</string>
+           <string>Custom</string>
           </property>
          </widget>
         </item>
         <item>
-         <widget class="QSpinBox" name="spinBox_custom">
+         <spacer name="horizontalSpacer_2">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+          <property name="sizeType">
+           <enum>QSizePolicy::Fixed</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+        <item>
+         <widget class="QLabel" name="label_4">
+          <property name="enabled">
+           <bool>false</bool>
+          </property>
+          <property name="text">
+           <string>Width:</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QSpinBox" name="spinBox_custom_width">
           <property name="enabled">
            <bool>false</bool>
           </property>
@@ -111,6 +137,38 @@
           </property>
           <property name="maximum">
            <number>6000</number>
+          </property>
+          <property name="value">
+           <number>1264</number>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="label_3">
+          <property name="enabled">
+           <bool>false</bool>
+          </property>
+          <property name="text">
+           <string>Height</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QSpinBox" name="spinBox_custom_height">
+          <property name="enabled">
+           <bool>false</bool>
+          </property>
+          <property name="suffix">
+           <string> px</string>
+          </property>
+          <property name="minimum">
+           <number>2</number>
+          </property>
+          <property name="maximum">
+           <number>9000</number>
+          </property>
+          <property name="value">
+           <number>1680</number>
           </property>
          </widget>
         </item>
@@ -205,7 +263,7 @@
          </font>
         </property>
         <property name="text">
-         <string>These experimental features may cause improper page rendering or unintended cropping on certain pages.</string>
+         <string>These experimental options may cause rendering glitches or unintended cropping on some pages.</string>
         </property>
         <property name="wordWrap">
          <bool>true</bool>
@@ -216,13 +274,23 @@
        </widget>
       </item>
       <item row="1" column="0">
-       <widget class="QCheckBox" name="checkBox_auto_crop">
-        <property name="toolTip">
-         <string>Automatically crop comic pages while preserving aspect ratio and filtering bottom page numbers.</string>
-        </property>
-        <property name="text">
-         <string>Auto-crop comic page</string>
-        </property>
+       <widget class="QWidget" name="widget" native="true">
+        <layout class="QGridLayout" name="gridLayout_6">
+         <item row="0" column="0">
+          <widget class="QRadioButton" name="radioButton_autocrop_original">
+           <property name="text">
+            <string>Trim whitespace (keep page proportions)</string>
+           </property>
+          </widget>
+         </item>
+         <item row="1" column="0">
+          <widget class="QRadioButton" name="radioButton_autocrop_device">
+           <property name="text">
+            <string>Trim whitespace (fill target screen proportions)</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
        </widget>
       </item>
      </layout>
@@ -246,8 +314,8 @@
    <slot>accept()</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>300</x>
-     <y>647</y>
+     <x>306</x>
+     <y>737</y>
     </hint>
     <hint type="destinationlabel">
      <x>300</x>
@@ -262,8 +330,8 @@
    <slot>reject()</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>300</x>
-     <y>647</y>
+     <x>306</x>
+     <y>737</y>
     </hint>
     <hint type="destinationlabel">
      <x>300</x>
@@ -274,16 +342,64 @@
   <connection>
    <sender>radioButton_custom</sender>
    <signal>toggled(bool)</signal>
-   <receiver>spinBox_custom</receiver>
+   <receiver>spinBox_custom_width</receiver>
    <slot>setEnabled(bool)</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>70</x>
-     <y>586</y>
+     <x>97</x>
+     <y>513</y>
     </hint>
     <hint type="destinationlabel">
-     <x>182</x>
-     <y>588</y>
+     <x>288</x>
+     <y>514</y>
+    </hint>
+   </hints>
+  </connection>
+  <connection>
+   <sender>radioButton_custom</sender>
+   <signal>toggled(bool)</signal>
+   <receiver>spinBox_custom_height</receiver>
+   <slot>setEnabled(bool)</slot>
+   <hints>
+    <hint type="sourcelabel">
+     <x>66</x>
+     <y>502</y>
+    </hint>
+    <hint type="destinationlabel">
+     <x>372</x>
+     <y>505</y>
+    </hint>
+   </hints>
+  </connection>
+  <connection>
+   <sender>radioButton_custom</sender>
+   <signal>toggled(bool)</signal>
+   <receiver>label_3</receiver>
+   <slot>setEnabled(bool)</slot>
+   <hints>
+    <hint type="sourcelabel">
+     <x>72</x>
+     <y>508</y>
+    </hint>
+    <hint type="destinationlabel">
+     <x>324</x>
+     <y>507</y>
+    </hint>
+   </hints>
+  </connection>
+  <connection>
+   <sender>radioButton_custom</sender>
+   <signal>toggled(bool)</signal>
+   <receiver>label_4</receiver>
+   <slot>setEnabled(bool)</slot>
+   <hints>
+    <hint type="sourcelabel">
+     <x>64</x>
+     <y>503</y>
+    </hint>
+    <hint type="destinationlabel">
+     <x>178</x>
+     <y>504</y>
     </hint>
    </hints>
   </connection>

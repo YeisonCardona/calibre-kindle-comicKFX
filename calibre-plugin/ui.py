@@ -25,22 +25,12 @@ from qt.core import (
 )
 
 from .dialog_ui import Ui_Dialog
+from .devices import DEVICES
 
 MAX_PARALLEL_WORKERS = 6
 
 
 class GenerateComicKFXDialog(QDialog):
-
-    DEVICE_WIDTHS = {
-        "radioButton_scribe3": 1980,
-        "radioButton_scribe_colorsoft": 1980,
-        "radioButton_scribe_1": 1860,
-        "radioButton_paperwhite12": 1264,
-        "radioButton_colorsoft": 1264,
-        "radioButton_paperwhite11": 1236,
-        "radioButton_kindle11": 1072,
-        "radioButton_aluminium": 1072,
-    }
 
     def __init__(self, files, parent=None):
         super().__init__(parent)
@@ -58,16 +48,34 @@ class GenerateComicKFXDialog(QDialog):
             return None
 
         if self.ui.radioButton_custom.isChecked():
-            return self.ui.spinBox_custom.value()
+            return self.ui.spinBox_custom_width.value()
 
-        for name, width in self.DEVICE_WIDTHS.items():
-            if getattr(self.ui, name).isChecked():
-                return width
+        for name, specs in DEVICES.items():
+            if getattr(self.ui, f"radioButton__{name}").isChecked():
+                return specs["width"]
 
         return None
 
     def auto_crop_comic_page(self):
-        return self.ui.checkBox_auto_crop.isChecked()
+        if self.ui.radioButton_autocrop_original.isChecked():
+            return "original"
+
+        elif self.ui.radioButton_autocrop_device.isChecked():
+
+            if self.ui.radioButton_custom.isChecked():
+                return (
+                    self.ui.spinBox_custom_width.value()
+                    / self.ui.spinBox_custom_height.value()
+                )
+
+            for name, specs in DEVICES.items():
+                if getattr(self.ui, f"radioButton__{name}").isChecked():
+                    width, height = specs["aspect_ratio"]
+                    ratio = width / height
+                    return ratio
+
+        else:
+            return False
 
     def reading_order(self) -> Literal["RTL", "LTR"]:
         if self.ui.radioButton_rtl.isChecked():

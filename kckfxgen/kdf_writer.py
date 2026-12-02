@@ -14,7 +14,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Optional
 
 from amazon.ion import simpleion
 from amazon.ion.core import IonType
@@ -272,6 +272,7 @@ def _fit_box_to_aspect_ratio(
 ) -> tuple[int, int, int, int]:
     """Expand or adjust (left, top, right, bottom) to match target_ratio within image bounds."""
     left, top, right, bottom = [float(v) for v in box]
+
     width = max(1.0, right - left)
     height = max(1.0, bottom - top)
     current_ratio = width / height
@@ -328,12 +329,15 @@ def _autocrop_bytes(
     padding: int = 4,
     min_gap: int = 6,
     min_activity: float = 0.002,
+    target_ratio: float | Literal["original"] = "original",
 ) -> bytes:
     """Autocrop raw image bytes while preserving aspect ratio and filtering page numbers."""
     with Image.open(io.BytesIO(raw)) as src_img:
         src_img.load()
         orig_width, orig_height = src_img.size
-        target_ratio = orig_width / orig_height
+
+        if target_ratio == "original":
+            target_ratio = orig_width / orig_height
 
         gray = np.asarray(src_img.convert("L"), dtype=np.uint8)
         ink_mask = gray < ink_threshold
@@ -387,7 +391,7 @@ def _autocrop_bytes(
 def _read_raster_passthrough(
     path: Path,
     max_width: int | None = None,
-    auto_crop_comic_page: bool = False,
+    auto_crop_comic_page: float | Literal[False, "original"] = False,
 ) -> tuple[bytes, str, int, int]:
     """Lee JPEG/PNG y reduce su ancho máximo conservando la proporción."""
     raw = path.read_bytes()
@@ -397,7 +401,7 @@ def _read_raster_passthrough(
         raise ValueError(f"内页仅支持 JPEG/PNG: {path}")
 
     if auto_crop_comic_page:
-        raw = _autocrop_bytes(raw=raw, fmt=fmt)
+        raw = _autocrop_bytes(raw=raw, fmt=fmt, target_ratio=auto_crop_comic_page)
 
     with Image.open(io.BytesIO(raw)) as im:
         im.load()
@@ -497,7 +501,7 @@ def _load_page_raster_for_kdf(
     erase_colorsoft_rainbow: bool,
     rainbow_use_gpu: bool = False,
     max_width: int | None = None,
-    auto_crop_comic_page: bool = False,
+    auto_crop_comic_page: float | Literal[False, "original"] = False,
 ) -> tuple[bytes, str, int, int]:
     image_bytes, ion_fmt, im_width, im_height = _read_raster_passthrough(
         image_path,
@@ -572,7 +576,7 @@ class ImageKdfWriter:
         layout_view: Literal["fixed", "virtual"] = "fixed",
         virtual_panel_axis: Literal["vertical", "horizontal"] = "vertical",
         max_width: int | None = None,
-        auto_crop_comic_page: bool = False,
+        auto_crop_comic_page: float | Literal[False, "original"] = False,
     ) -> None:
         self.res_dir = db_path.parent / "res"
         cover_idx = (
@@ -1279,7 +1283,7 @@ __SPREAD_FEATURE__
         preloaded_raster: tuple[bytes, str, int, int] | None = None,
         rainbow_use_gpu: bool = False,
         max_width: int | None = None,
-        auto_crop_comic_page: bool = False,
+        auto_crop_comic_page: float | Literal[False, "original"] = False,
     ) -> tuple[str, list[tuple[str, int]], str, str]:
         """虚拟视图（对齐 Kindle Create）：页模板 ``virtual_panel: enabled``、SPM 三槽、中层 ``layout: vertical|horizontal``。"""
         assert self.res_dir is not None
@@ -1459,7 +1463,7 @@ __SPREAD_FEATURE__
         preloaded_raster: tuple[bytes, str, int, int] | None = None,
         rainbow_use_gpu: bool = False,
         max_width: int | None = None,
-        auto_crop_comic_page: bool = False,
+        auto_crop_comic_page: float | Literal[False, "original"] = False,
     ) -> tuple[str, list[tuple[str, int]], str]:
         assert self.res_dir is not None
         if preloaded_raster is not None:

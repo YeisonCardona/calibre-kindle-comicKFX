@@ -2,11 +2,40 @@
 
 set -euo pipefail
 
-# Clean previous build
-rm -rf ./lib
-rm -f ./generate_comic_kfx.zip
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+VERSION_FILE="${1:-$SCRIPT_DIR/VERSION}"
 
-mkdir -p ./lib
+if [ ! -r "$VERSION_FILE" ]; then
+    printf 'Error: VERSION file not found: %s\n' "$VERSION_FILE" >&2
+    exit 1
+fi
+
+VERSION="$(tr -d '[:space:]' < "$VERSION_FILE")"
+
+if [ -z "$VERSION" ]; then
+    printf 'Error: VERSION file is empty: %s\n' "$VERSION_FILE" >&2
+    exit 1
+fi
+
+# Convert "1.2.4" -> "1, 2, 4"
+IFS=. read -r V_MAJOR V_MINOR V_PATCH <<EOF
+$VERSION
+EOF
+V_MAJOR="${V_MAJOR:-0}"
+V_MINOR="${V_MINOR:-0}"
+V_PATCH="${V_PATCH:-0}"
+VERSION_TUPLE="${V_MAJOR}, ${V_MINOR}, ${V_PATCH}"
+
+STAGE_DIR="$SCRIPT_DIR/.build_stage"
+ZIP_FILE="../generate_comic_kfx-${VERSION}.zip"
+
+printf 'Version: %s (tuple: (%s))\n' "$VERSION" "$VERSION_TUPLE"
+
+# Clean previous build
+rm -rf ./lib "$STAGE_DIR"
+rm -f "$ZIP_FILE"
+
+mkdir -p ./lib "$STAGE_DIR"
 
 rm -rf "$HOME/Library/Preferences/calibre/plugins/_comic_kfx_libs"
 
@@ -29,14 +58,35 @@ python3.14 ./patch_amazon_ion.py
 # 4. Copy kckfxgen
 cp -r ../kckfxgen/ ./lib/kckfxgen
 
-# 5. Generate plugin ZIP
-echo "Generating generate_comic_kfx.zip..."
-zip -r ../generate_comic_kfx.zip lib/ images/ __init__.py ui.py dialog_ui.py plugin-import-name-generate_comic_kfx.txt
+# 5. Prepare staging files and inject version into __init__.py
+cp -r lib/ images/ __init__.py ui.py dialog_ui.py devices.py VERSION plugin-import-name-generate_comic_kfx.txt "$STAGE_DIR/"
 
-# 6. Install plugin
-/Applications/calibre.app/Contents/MacOS/calibre-customize -a ../generate_comic_kfx.zip
+python3 - <<'PY' "$STAGE_DIR/__init__.py" "$VERSION_TUPLE"
+import sys
+from pathlib import Path
 
-# 7. Remove temporary build directory
-rm -rf ./lib
+init_path = Path(sys.argv[1])
+version_tuple = sys.argv[2]
+
+content = init_path.read_text(encoding="utf-8")
+placeholder = "{{VERSION_TUPLE}}"
+if placeholder not in content:
+    raise RuntimeError(f"Placeholder {placeholder} not found in {init_path}")
+
+init_path.write_text(content.replace(placeholder, f"({version_tuple})"), encoding="utf-8")
+PY
+
+# 6. Generate plugin ZIP from staging
+echo "Generating ${ZIP_FILE}..."
+(
+    cd "$STAGE_DIR"
+    zip -r "$SCRIPT_DIR/$ZIP_FILE" .
+)
+
+# 7. Install plugin
+/Applications/calibre.app/Contents/MacOS/calibre-customize -a "$ZIP_FILE"
+
+# 8. Cleanup temporary build directories
+rm -rf ./lib "$STAGE_DIR"
 
 echo "Plugin installed successfully."
