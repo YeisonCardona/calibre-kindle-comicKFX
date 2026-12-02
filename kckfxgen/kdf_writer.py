@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 import io
-import json
 import logging
 import os
 import random
@@ -12,16 +13,23 @@ import sqlite3
 import string
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Literal, Optional, Any
+from typing import Any, Literal
 
 from amazon.ion import simpleion
 from amazon.ion.core import IonType
-from amazon.ion.simple_types import IonPyDict, IonPyText
+from amazon.ion.simple_types import (
+    IonPyBool,
+    IonPyDict,
+    IonPyFloat,
+    IonPyInt,
+    IonPyList,
+    IonPySymbol,
+    IonPyText,
+)
 from amazon.ion.symbols import SymbolTableCatalog, shared_symbol_table
-from PIL import Image
 import numpy as np
+from PIL import Image
 
 from .epub_collect import EPUBMetadata
 from .rainbow_artifacts_eraser import gpu_runtime_status
@@ -32,37 +40,59 @@ logger = logging.getLogger(__name__)
 TOOL_NAME = "kckfxgen"
 TOOL_VERSION = "0.1.0"
 
-# 旋转、彩虹纹削弱等路径下 JPEG 必须重编码时使用（Pillow quality 约等于「百分比」；80 兼顾体积与观感）
 JPEG_REENCODE_QUALITY = 80
-# 重编码 PNG 时 zlib 等级（1–9）；9 最小体积（更慢）。勿对 PNG 用 optimize=True，部分版本会反而变大。
-PNG_REENCODE_COMPRESS_LEVEL = 9
+PNG_REENCODE_COMPRESS_LEVEL = 3
 PAGE_THUMBNAIL_SIZE = (270, 384)
 
 _png_quant_dither_none = getattr(getattr(Image, "Dither", None), "NONE", Image.NONE)
 
 
+def _sym(name: str) -> IonPySymbol:
+    return IonPySymbol.from_value(IonType.SYMBOL, name)
+
+
+def _kfx_id(value: str) -> IonPyText:
+    return IonPyText.from_value(IonType.STRING, value, ("kfx_id",))
+
+
+def _struct(fields: dict[str, Any], annotation: str | None = None) -> IonPyDict:
+    if annotation:
+        return IonPyDict.from_value(IonType.STRUCT, fields, (annotation,))
+    return IonPyDict.from_value(IonType.STRUCT, fields)
+
+
 def _png_for_reencode_after_rainbow(
     cleaned: Image.Image, source: Image.Image
 ) -> Image.Image:
-    """去彩虹后尽量贴近来源 PNG 的存储方式，避免 P→L 再存成真彩导致体积暴涨。"""
+    """Preserve palette mode when possible after Colorsoft rainbow artifact removal."""
     if source.mode == "P" and source.palette is not None:
         return cleaned.quantize(palette=source, dither=_png_quant_dither_none)
     return cleaned
 
 
-def _png_save_kwargs() -> dict:
+def _png_save_kwargs() -> dict[str, Any]:
     return {
-        "compress_level": PNG_REENCODE_COMPRESS_LEVEL
-        # 不传 optimize：Pillow 对 RGB/L PNG 的 optimize 在不少图上无收益或与 zlib 组合异常
+        "compress_level": PNG_REENCODE_COMPRESS_LEVEL,
     }
 
 
-def _make_page_thumbnail(image_bytes: bytes) -> tuple[bytes, int, int] | None:
-    """Make the small JPEG preview referenced by a KFX page resource."""
+def _make_page_thumbnail(
+    image_bytes: bytes | None = None,
+    *,
+    source_image: Image.Image | None = None,
+) -> tuple[bytes, int, int] | None:
+    """Create the small JPEG preview referenced by a KFX page resource."""
+    opened_local = False
+    src = source_image
     try:
-        with Image.open(io.BytesIO(image_bytes)) as source:
-            thumbnail = source.copy()
-        thumbnail.thumbnail(PAGE_THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
+        if src is None:
+            if image_bytes is None:
+                return None
+            src = Image.open(io.BytesIO(image_bytes))
+            src.load()
+            opened_local = True
+        thumbnail = src.copy()
+        thumbnail.thumbnail(PAGE_THUMBNAIL_SIZE, Image.Resampling.BILINEAR)
         if thumbnail.mode not in ("L", "RGB"):
             if "A" in thumbnail.getbands():
                 rgba = thumbnail.convert("RGBA")
@@ -73,20 +103,19 @@ def _make_page_thumbnail(image_bytes: bytes) -> tuple[bytes, int, int] | None:
                 thumbnail = thumbnail.convert("RGB")
         width, height = thumbnail.size
         output = io.BytesIO()
-        thumbnail.save(output, format="JPEG", quality=82, optimize=True)
+        thumbnail.save(output, format="JPEG", quality=82, optimize=False)
         return output.getvalue(), width, height
     except (OSError, ValueError):
-        logger.warning("No se pudo crear la miniatura KFX para una página.")
+        logger.warning("Failed to create KFX thumbnail for page.")
         return None
+    finally:
+        if opened_local and src is not None:
+            src.close()
 
 
-def _jpeg_reencode_kwargs_from_source(im: Image.Image) -> dict:
-    """从重编码前的源图提取 JPEG 保存参数，尽量贴近原图量化与体积。
-
-    解码再编码若固定 quality 且关闭 optimize，常比来源的优化 JPEG 大很多；
-    若源为 JPEG 则优先沿用其 qtables，并开启 optimize 以收紧 Huffman 表。
-    """
-    kwargs: dict = {"optimize": True}
+def _jpeg_reencode_kwargs_from_source(im: Image.Image) -> dict[str, Any]:
+    """Extract fast JPEG encoding options from a source PIL image."""
+    kwargs: dict[str, Any] = {"optimize": False}
     qt = getattr(im, "quantization", None)
     if im.format == "JPEG" and isinstance(qt, dict) and qt:
         kwargs["qtables"] = qt
@@ -101,7 +130,7 @@ def _jpeg_reencode_kwargs_from_source(im: Image.Image) -> dict:
     return kwargs
 
 
-# sqlite_master.sql 须与 kfxlib 的 kpf_container.py 中单行 DDL 完全一致（Calibre KFX Output 用 set 成员比对）
+# sqlite_master.sql must match single-line DDL in kfxlib's kpf_container.py.
 _KDF_SCHEMA_SQL = (
     "CREATE TABLE capabilities(key char(20), version smallint, primary key (key, version)) without rowid;\n"
     "CREATE TABLE fragments(id char(40), payload_type char(10), payload_value blob, primary key (id));\n"
@@ -129,7 +158,7 @@ def int_to_base32(num: int) -> str:
 
 
 def _unlink_retry(path: Path, attempts: int = 8, base_delay: float = 0.05) -> None:
-    """Windows 上杀毒/索引可能短暂占用目标文件，删除时做有限次重试。"""
+    """Retry file removal briefly if another process holds a transient lock."""
     for i in range(attempts):
         try:
             path.unlink()
@@ -143,7 +172,7 @@ def _unlink_retry(path: Path, attempts: int = 8, base_delay: float = 0.05) -> No
 
 
 def _install_db_from_temp(tmp_path: Path, final_path: Path) -> None:
-    """SQLite 关闭后再把临时库原子替换为 book.kdf，避免长时间写入固定名路径被外进程锁住。"""
+    """Atomically replace target KDF path after closing SQLite connection."""
     final_path = final_path.resolve()
     tmp_path = tmp_path.resolve()
     if final_path.exists():
@@ -154,27 +183,26 @@ def _install_db_from_temp(tmp_path: Path, final_path: Path) -> None:
 def _first_portrait_cover_index(
     paths: list[Path], *, rotate_landscape_90: bool = False
 ) -> int:
-    """第一张竖屏图（height > width）在列表中的下标；若无竖屏则 0。
-
-    ``rotate_landscape_90`` 为真时，宽>高 的图视为旋转后竖屏，参与「首张竖屏」封面选择。
-    """
+    """Return index of the first portrait image (height > width), or 0."""
     for i, p in enumerate(paths):
         try:
             with Image.open(p) as im:
                 w, h = im.size
         except OSError as e:
-            logger.debug("[kdf] 封面候选跳过（无法读取尺寸）: %s — %s", p, e)
+            logger.debug("[kdf] Skipping cover candidate: %s — %s", p, e)
             continue
         effective_portrait = h > w or (rotate_landscape_90 and w > h)
         if effective_portrait:
-            logger.debug("[kdf] 选用竖屏图作封面: 下标=%d path=%s (%dx%d)", i, p, w, h)
+            logger.debug(
+                "[kdf] Selected portrait cover: index=%d path=%s (%dx%d)", i, p, w, h
+            )
             return i
-    logger.debug("[kdf] 无竖屏图，封面沿用列表首张")
+    logger.debug("[kdf] No portrait image found; falling back to index 0")
     return 0
 
 
 def _sniff_jpeg_png_format(raw: bytes, suffix: str) -> str | None:
-    """按魔数识别 JPEG / PNG；魔数不明时仅信任 .jpg/.jpeg/.png 后缀。"""
+    """Detect JPEG or PNG from magic bytes, falling back to file extension."""
     if raw.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
     if len(raw) >= 3 and raw[:3] == b"\xff\xd8\xff":
@@ -185,17 +213,6 @@ def _sniff_jpeg_png_format(raw: bytes, suffix: str) -> str | None:
     if s == ".png":
         return "png"
     return None
-
-
-# def _read_raster_passthrough(path: Path) -> tuple[bytes, str, int, int]:
-#     """读取栅格原文件字节（不重编码），并解析宽高（仅解码元数据/必要扫描）。"""
-#     raw = path.read_bytes()
-#     fmt = _sniff_jpeg_png_format(raw, path.suffix)
-#     if fmt is None:
-#         raise ValueError(f"内页仅支持原样嵌入 JPEG/PNG，且须与文件内容一致: {path}")
-#     with Image.open(io.BytesIO(raw)) as im:
-#         w, h = im.size
-#     return raw, fmt, w, h
 
 
 def _find_active_spans(
@@ -322,114 +339,60 @@ def _fit_box_to_aspect_ratio(
     return (x0, y0, x1, y1)
 
 
-def _autocrop_bytes(
-    raw: bytes,
-    fmt: str,
+def _autocrop_image(
+    src_img: Image.Image,
     ink_threshold: int = 200,
-    padding: int = 4,
     min_gap: int = 6,
     min_activity: float = 0.002,
     crop_mode: Literal["keep_ratio", "full"] = "keep_ratio",
-) -> bytes:
-    """Autocrop raw image bytes while preserving aspect ratio and filtering page numbers."""
+) -> Image.Image:
+    """Autocrop a PIL image in memory while preserving aspect ratio and filtering page numbers."""
+    orig_width, orig_height = src_img.size
 
-    with Image.open(io.BytesIO(raw)) as src_img:
-        orig_width, orig_height = src_img.size
+    gray_img = src_img if src_img.mode == "L" else src_img.convert("L")
+    gray = np.asarray(gray_img, dtype=np.uint8)
+    ink_mask = gray < ink_threshold
 
-        gray = np.asarray(src_img.convert("L"), dtype=np.uint8)
-        ink_mask = gray < ink_threshold
+    row_activity = ink_mask.mean(axis=1)
+    row_spans = _find_active_spans(
+        row_activity, min_activity=min_activity, min_gap=min_gap
+    )
+    valid_row_spans = _filter_page_number_span(
+        row_spans,
+        row_activity=row_activity,
+        total_height=orig_height,
+    )
 
-        row_activity = ink_mask.mean(axis=1)
-        row_spans = _find_active_spans(
-            row_activity, min_activity=min_activity, min_gap=min_gap
+    if valid_row_spans:
+        top = max(0, valid_row_spans[0][0])
+        bottom = min(orig_height, valid_row_spans[-1][1] + 1)
+    else:
+        top, bottom = 0, orig_height
+
+    col_activity = ink_mask[top:bottom, :].mean(axis=0)
+    col_spans = _find_active_spans(
+        col_activity, min_activity=min_activity, min_gap=min_gap
+    )
+
+    if col_spans:
+        left = max(0, col_spans[0][0])
+        right = min(orig_width, col_spans[-1][1] + 1)
+    else:
+        left, right = 0, orig_width
+
+    raw_box = (left, top, right, bottom)
+
+    if crop_mode == "keep_ratio":
+        crop_box = _fit_box_to_aspect_ratio(
+            box=raw_box,
+            target_ratio=orig_width / orig_height,
+            img_width=orig_width,
+            img_height=orig_height,
         )
-        valid_row_spans = _filter_page_number_span(
-            row_spans,
-            row_activity=row_activity,
-            total_height=orig_height,
-        )
+    else:
+        crop_box = raw_box
 
-        if valid_row_spans:
-            top = max(0, valid_row_spans[0][0] - padding)
-            bottom = min(orig_height, valid_row_spans[-1][1] + 1 + padding)
-        else:
-            top, bottom = 0, orig_height
-
-        col_activity = ink_mask[top:bottom, :].mean(axis=0)
-        col_spans = _find_active_spans(
-            col_activity, min_activity=min_activity, min_gap=min_gap
-        )
-
-        if col_spans:
-            left = max(0, col_spans[0][0] - padding)
-            right = min(orig_width, col_spans[-1][1] + 1 + padding)
-        else:
-            left, right = 0, orig_width
-
-        raw_box = (left, top, right, bottom)
-
-        if crop_mode == "keep_ratio":
-            crop_box = _fit_box_to_aspect_ratio(
-                box=raw_box,
-                target_ratio=orig_width / orig_height,
-                img_width=orig_width,
-                img_height=orig_height,
-            )
-        else:
-            crop_box = raw_box
-
-        cropped = src_img.crop(crop_box)
-        buffer = io.BytesIO()
-        if fmt.lower() in ("jpg", "jpeg"):
-            if cropped.mode not in ("RGB", "L"):
-                cropped = cropped.convert("RGB")
-            cropped.save(buffer, format="JPEG", quality=95, optimize=True)
-        else:
-            cropped.save(buffer, format="PNG", optimize=True)
-
-        return buffer.getvalue()
-
-
-# def _read_raster_passthrough(
-#     path: Path,
-#     target: dict[str, Any] | None = None,
-#     auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
-# ) -> tuple[bytes, str, int, int]:
-#     """Lee JPEG/PNG y reduce su ancho máximo conservando la proporción."""
-#     raw = path.read_bytes()
-#     fmt = _sniff_jpeg_png_format(raw, path.suffix)
-#
-#     if fmt is None:
-#         raise ValueError(f"内页仅支持 JPEG/PNG: {path}")
-#
-#     if auto_crop_comic_page:
-#         raw = _autocrop_bytes(
-#             raw=raw,
-#             fmt=fmt,
-#             crop_mode=auto_crop_comic_page,
-#         )
-#
-#     with Image.open(io.BytesIO(raw)) as im:
-#         im.load()
-#         w, h = im.size
-#
-#         if max_width and w > max_width:
-#             new_height = round(h * max_width / w)
-#             im = im.resize((max_width, new_height), Image.Resampling.LANCZOS)
-#
-#             output = io.BytesIO()
-#
-#             if fmt.lower() in ("jpg", "jpeg"):
-#                 if im.mode not in ("RGB", "L"):
-#                     im = im.convert("RGB")
-#                 im.save(output, format="JPEG", quality=90, optimize=True)
-#             else:
-#                 im.save(output, format="PNG", optimize=True)
-#
-#             raw = output.getvalue()
-#             w, h = im.size
-#
-#     return raw, fmt, w, h
+    return src_img.crop(crop_box)
 
 
 def _fit_size_to_target(
@@ -455,76 +418,8 @@ def _fit_size_to_target(
     return new_w, new_h
 
 
-def _encode_image_bytes(im: Image.Image, fmt: str) -> bytes:
-    """Serialize a PIL image back to JPEG or PNG bytes."""
-    output = io.BytesIO()
-    normalized_fmt = fmt.lower()
-
-    if normalized_fmt in ("jpg", "jpeg"):
-        if im.mode not in ("RGB", "L"):
-            im = im.convert("RGB")
-        im.save(output, format="JPEG", quality=90, optimize=True)
-    else:
-        im.save(output, format="PNG", optimize=True)
-
-    return output.getvalue()
-
-
-def _read_raster_passthrough(
-    path: Path,
-    auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
-    target: dict[str, Any] | None = None,
-) -> tuple[bytes, str, int, int]:
-    """Read JPEG/PNG, optionally autocrop, and fit dimensions to target screen."""
-    target_w = int(target["width"])
-    target_h = int(target["height"])
-
-    raw = path.read_bytes()
-    fmt = _sniff_jpeg_png_format(raw, path.suffix)
-
-    if fmt is None:
-        raise ValueError(f"Only JPEG/PNG pages are supported: {path}")
-
-    if auto_crop_comic_page:
-        raw = _autocrop_bytes(
-            raw=raw,
-            fmt=fmt,
-            crop_mode=auto_crop_comic_page,
-        )
-
-    with Image.open(io.BytesIO(raw)) as im:
-        im.load()
-        w, h = im.size
-        new_w, new_h = _fit_size_to_target(
-            width=w,
-            height=h,
-            target=target,
-        )
-
-        scaled = (
-            im.resize((new_w, new_h), Image.Resampling.LANCZOS)
-            if (new_w, new_h) != (w, h)
-            else im
-        )
-
-        canvas_mode = "L" if scaled.mode == "L" else "RGB"
-        bg_color = 255 if canvas_mode == "L" else (255, 255, 255)
-        if scaled.mode != canvas_mode:
-            scaled = scaled.convert(canvas_mode)
-
-        canvas = Image.new(canvas_mode, (target_w, target_h), color=bg_color)
-        offset_x = (target_w - new_w) // 2
-        offset_y = (target_h - new_h) // 2
-        canvas.paste(scaled, (offset_x, offset_y))
-
-        raw = _encode_image_bytes(canvas, fmt)
-        w, h = canvas.size
-
-    return raw, fmt, w, h
-
-
 def _transpose_rotate_90_ccw(im: Image.Image) -> Image.Image:
-    """逆时针 90°（宽图变竖图）；兼容 Pillow 9+ Transpose 与旧常量。"""
+    """Rotate image 90 degrees counter-clockwise."""
     trans = getattr(Image, "Transpose", None)
     if trans is not None:
         return im.transpose(trans.ROTATE_90)
@@ -532,7 +427,7 @@ def _transpose_rotate_90_ccw(im: Image.Image) -> Image.Image:
 
 
 def _rgb_for_jpeg(im: Image.Image) -> Image.Image:
-    """转为 RGB，供 JPEG 保存（RGBA 白底；其它模式 convert）。"""
+    """Convert image to RGB for JPEG encoding (compositing alpha over white)."""
     if im.mode == "RGBA":
         bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
         bg.paste(im, mask=im.split()[3])
@@ -542,53 +437,25 @@ def _rgb_for_jpeg(im: Image.Image) -> Image.Image:
     return im
 
 
-def _png_bytes_to_jpeg_for_kdf(raw: bytes) -> bytes:
-    """内页来源为 PNG 时转 JPEG 再写入 KDF/KFX，显著减小体积（透明区按白底压平）。"""
-    with Image.open(io.BytesIO(raw)) as im:
-        im.load()
-        jkw = _jpeg_reencode_kwargs_from_source(im)
-        buf = io.BytesIO()
-        _rgb_for_jpeg(im).save(buf, format="JPEG", **jkw)
-    return buf.getvalue()
-
-
-def _encode_rotated_raster(raw: bytes, ion_fmt: str) -> tuple[bytes, int, int]:
-    """解码后逆时针 90°，再按 ion_fmt（jpg/png）编码（旋转无法避免重编码）。"""
-    with Image.open(io.BytesIO(raw)) as im:
-        im.load()
-        jpg_kw = _jpeg_reencode_kwargs_from_source(im) if ion_fmt == "jpg" else {}
-        rotated = _transpose_rotate_90_ccw(im).copy()
-    w, h = rotated.size
+def _encode_final_image(
+    im: Image.Image,
+    ion_fmt: str,
+    *,
+    source_jpeg_kwargs: dict[str, Any] | None = None,
+    was_converted_from_png: bool = False,
+) -> tuple[bytes, Image.Image]:
+    """Encode final PIL image once for KDF output without slow multi-pass Huffman optimization."""
     buf = io.BytesIO()
-    if ion_fmt == "jpg":
-        _rgb_for_jpeg(rotated).save(buf, format="JPEG", **jpg_kw)
-    else:
-        rotated.save(buf, format="PNG", **_png_save_kwargs())
-    return buf.getvalue(), w, h
-
-
-def _apply_colorsoft_rainbow_erase_bytes(
-    raw: bytes, ion_fmt: str, *, use_gpu: bool = False
-) -> tuple[bytes, int, int]:
-    """对 JPEG/PNG 字节流做 Colorsoft 彩虹纹削弱（频域滤波），并重编码为同格式。"""
-    from .rainbow_artifacts_eraser import erase_rainbow_artifacts
-
-    with Image.open(io.BytesIO(raw)) as im:
-        im.load()
-        jpg_kw = _jpeg_reencode_kwargs_from_source(im) if ion_fmt == "jpg" else {}
-        is_color = im.mode in ("RGB", "RGBA")
-        cleaned = erase_rainbow_artifacts(im, is_color, use_gpu=use_gpu)
-        if ion_fmt == "png":
-            cleaned = _png_for_reencode_after_rainbow(cleaned, im)
-    w, h = cleaned.size
-    buf = io.BytesIO()
-    if ion_fmt == "jpg":
-        _rgb_for_jpeg(cleaned).save(buf, format="JPEG", **jpg_kw)
-    elif ion_fmt == "png":
-        cleaned.save(buf, format="PNG", **_png_save_kwargs())
-    else:
-        raise ValueError(f"彩虹纹削弱仅支持 jpg/png 重编码，当前: {ion_fmt!r}")
-    return buf.getvalue(), w, h
+    fmt_norm = ion_fmt.lower()
+    if fmt_norm in ("jpg", "jpeg"):
+        out_im = _rgb_for_jpeg(im)
+        if was_converted_from_png and source_jpeg_kwargs:
+            out_im.save(buf, format="JPEG", **source_jpeg_kwargs)
+        else:
+            out_im.save(buf, format="JPEG", quality=90, optimize=False)
+        return buf.getvalue(), out_im
+    im.save(buf, format="PNG", **_png_save_kwargs())
+    return buf.getvalue(), im
 
 
 def _load_page_raster_for_kdf(
@@ -599,44 +466,111 @@ def _load_page_raster_for_kdf(
     rainbow_use_gpu: bool = False,
     target: dict[str, Any] | None = None,
     auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
-) -> tuple[bytes, str, int, int]:
-    image_bytes, ion_fmt, im_width, im_height = _read_raster_passthrough(
+    margin: int = 0,
+) -> tuple[bytes, str, int, int, Image.Image]:
+    """Decode once, apply transforms in memory, and encode once."""
+    from .rainbow_artifacts_eraser import erase_rainbow_artifacts
+
+    target_w = int(target["width"])
+    target_h = int(target["height"])
+
+    raw = image_path.read_bytes()
+    fmt = _sniff_jpeg_png_format(raw, image_path.suffix)
+    if fmt is None:
+        raise ValueError(f"Only JPEG/PNG pages are supported: {image_path}")
+
+    with Image.open(io.BytesIO(raw)) as opened:
+        opened.load()
+        source_jpeg_kwargs = (
+            _jpeg_reencode_kwargs_from_source(opened) if fmt == "png" else None
+        )
+        working: Image.Image = opened
+
+        if auto_crop_comic_page:
+            working = _autocrop_image(working, crop_mode=auto_crop_comic_page)
+
+        w, h = working.size
+        available_w = target_w - (margin * 2)
+        available_h = target_h - (margin * 2)
+        scale = min(available_w / w, available_h / h)
+        new_w = round(w * scale)
+        new_h = round(h * scale)
+
+        scaled = (
+            working
+            if (new_w == w and new_h == h)
+            else working.resize((new_w, new_h), Image.Resampling.BICUBIC)
+        )
+        canvas_mode = "L" if scaled.mode == "L" else "RGB"
+        bg_color = 255 if canvas_mode == "L" else (255, 255, 255)
+        if scaled.mode != canvas_mode:
+            scaled = scaled.convert(canvas_mode)
+
+        if new_w == target_w and new_h == target_h:
+            working = scaled
+        else:
+            canvas = Image.new(canvas_mode, (target_w, target_h), color=bg_color)
+            offset_x = (target_w - new_w) // 2
+            offset_y = (target_h - new_h) // 2
+            canvas.paste(scaled, (offset_x, offset_y))
+            working = canvas
+
+        was_png = fmt == "png"
+        ion_fmt = "jpg" if was_png else fmt
+
+        if erase_colorsoft_rainbow:
+            is_color = working.mode in ("RGB", "RGBA")
+            cleaned = erase_rainbow_artifacts(
+                working, is_color, use_gpu=rainbow_use_gpu
+            )
+            if ion_fmt == "png":
+                cleaned = _png_for_reencode_after_rainbow(cleaned, working)
+            working = cleaned
+
+        im_width, im_height = working.size
+        if rotate_landscape_90 and im_width > im_height:
+            working = _transpose_rotate_90_ccw(working).copy()
+            im_width, im_height = working.size
+
+        image_bytes, final_im = _encode_final_image(
+            working,
+            ion_fmt,
+            source_jpeg_kwargs=source_jpeg_kwargs,
+            was_converted_from_png=was_png,
+        )
+        if final_im is opened:
+            final_im = opened.copy()
+
+    return image_bytes, ion_fmt, im_width, im_height, final_im
+
+
+def _parallel_raster_row(
+    task: tuple[
+        Path,
+        bool,
+        bool,
+        bool,
+        dict[str, Any] | None,
+        Literal[False, "keep_ratio", "full"],
+    ],
+) -> tuple[bytes, str, int, int, Image.Image]:
+    """Worker target for streaming parallel page raster preprocessing."""
+    (
         image_path,
-        target=target,
-        auto_crop_comic_page=auto_crop_comic_page,
-    )
-    if ion_fmt == "png":
-        logger.debug("[kdf] 内嵌 KFX：PNG→JPEG %s", image_path.name)
-        image_bytes = _png_bytes_to_jpeg_for_kdf(image_bytes)
-        ion_fmt = "jpg"
-    if erase_colorsoft_rainbow:
-        logger.debug("[kdf] Colorsoft 彩虹纹削弱: %s", image_path.name)
-        image_bytes, im_width, im_height = _apply_colorsoft_rainbow_erase_bytes(
-            image_bytes, ion_fmt, use_gpu=rainbow_use_gpu
-        )
-    if rotate_landscape_90 and im_width > im_height:
-        image_bytes, im_width, im_height = _encode_rotated_raster(image_bytes, ion_fmt)
-        logger.debug(
-            "[kdf] 横幅旋转 90°（逆时针）: %s -> %dx%d",
-            image_path.name,
-            im_width,
-            im_height,
-        )
-    return image_bytes, ion_fmt, im_width, im_height
-
-
-def _parallel_colorsoft_raster_row(
-    task: tuple[int, Path, bool, bool],
-) -> tuple[int, bytes, str, int, int]:
-    """供 ``ThreadPoolExecutor``：按索引并行做彩虹纹削弱 + 可选旋转（须在 BLAS 单线程环境下）。"""
-    _idx, image_path, rotate_landscape_90, rainbow_use_gpu = task
-    b, fmt, w, h = _load_page_raster_for_kdf(
+        rotate_landscape_90,
+        erase_colorsoft_rainbow,
+        rainbow_use_gpu,
+        target,
+        auto_crop,
+    ) = task
+    return _load_page_raster_for_kdf(
         image_path,
         rotate_landscape_90=rotate_landscape_90,
-        erase_colorsoft_rainbow=True,
+        erase_colorsoft_rainbow=erase_colorsoft_rainbow,
         rainbow_use_gpu=rainbow_use_gpu,
+        target=target,
+        auto_crop_comic_page=auto_crop,
     )
-    return _idx, b, fmt, w, h
 
 
 class ImageKdfWriter:
@@ -687,28 +621,9 @@ class ImageKdfWriter:
                 else 0
             )
         )
-        logger.debug(
-            "[kdf] 初始化 KDF: db=%s res_dir=%s 图片数=%d cover_idx=%d portrait=%s "
-            "rotate_landscape_90=%s erase_colorsoft_rainbow=%s colorsoft_page_workers=%s "
-            "rainbow_use_gpu=%s page_progression=%s layout_view=%s virtual_panel_axis=%s",
-            db_path,
-            self.res_dir,
-            len(image_paths),
-            cover_idx,
-            cover_from_first_portrait,
-            rotate_landscape_90,
-            erase_colorsoft_rainbow,
-            colorsoft_page_workers,
-            rainbow_use_gpu,
-            page_progression,
-            layout_view,
-            virtual_panel_axis,
-        )
         spread_pair_starts = set(spread_pair_starts or ())
         if any(i < 0 or i + 1 >= len(image_paths) for i in spread_pair_starts):
-            raise ValueError(
-                "Índice de par de páginas fuera del rango de imágenes KDF."
-            )
+            raise ValueError("Page spread index out of range for KDF images.")
         self.res_dir.mkdir(exist_ok=True)
         db_path = db_path.resolve()
         parent = db_path.parent
@@ -719,16 +634,17 @@ class ImageKdfWriter:
         )
         os.close(tmp_fd)
         tmp_db = Path(tmp_name)
-        logger.debug("[kdf] 临时 SQLite 路径: %s（完成后替换为 %s）", tmp_db, db_path)
+
+        executor: ThreadPoolExecutor | None = None
+        pending_futures: deque[Future[tuple[bytes, str, int, int, Image.Image]]] = (
+            deque()
+        )
         try:
-            logger.debug("[kdf] 创建 SQLite 表 (capabilities/fragments/...)")
             self._create_kdf_tables(tmp_db)
             assert self.conn is not None
-            # 单次事务批量写入，减少磁盘 fsync 与日志开销
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.execute("BEGIN IMMEDIATE")
             try:
-                logger.debug("[kdf] 写入 Ion 共享符号表 ($ion_symbol_table / max_id)")
                 self._insert_ion_symbol_table()
 
                 all_structure_ids: dict[str, list[tuple[str, int]]] = {}
@@ -736,43 +652,71 @@ class ImageKdfWriter:
                 first_cover_res = ""
                 authoring_aux_ids: list[str] = []
 
-                use_parallel_colorsoft = (
-                    erase_colorsoft_rainbow
-                    and colorsoft_page_workers > 1
-                    and len(image_paths) > 0
-                )
-                preloaded_rasters: list[tuple[bytes, str, int, int] | None]
-                if use_parallel_colorsoft:
-                    wn = min(max(1, colorsoft_page_workers), len(image_paths))
-                    logger.debug(
-                        "[kdf] 彩虹纹削弱：%d 线程并行预处理 %d 页（GPU=%s）",
-                        wn,
-                        len(image_paths),
-                        "on" if rainbow_use_gpu else "off",
-                    )
-                    tasks = [
-                        (i, image_paths[i], rotate_landscape_90, rainbow_use_gpu)
-                        for i in range(len(image_paths))
-                    ]
-                    with ThreadPoolExecutor(max_workers=wn) as ex:
-                        rows = list(ex.map(_parallel_colorsoft_raster_row, tasks))
-                    preloaded_rasters = [(r[1], r[2], r[3], r[4]) for r in rows]
-                else:
-                    preloaded_rasters = [None] * len(image_paths)
-
                 total_pages = len(image_paths)
-                # 页进度日志：小书逐页，大书按约 5% 粒度汇报
+                worker_count = min(max(1, colorsoft_page_workers), max(1, total_pages))
+                use_streaming_pool = worker_count > 1 and total_pages > 1
+                prefetch_limit = worker_count * 2
+                next_submit_idx = 0
+
+                if use_streaming_pool:
+                    executor = ThreadPoolExecutor(max_workers=worker_count)
+                    while (
+                        next_submit_idx < total_pages
+                        and len(pending_futures) < prefetch_limit
+                    ):
+                        pending_futures.append(
+                            executor.submit(
+                                _parallel_raster_row,
+                                (
+                                    image_paths[next_submit_idx],
+                                    rotate_landscape_90,
+                                    erase_colorsoft_rainbow,
+                                    rainbow_use_gpu,
+                                    target,
+                                    auto_crop_comic_page,
+                                ),
+                            )
+                        )
+                        next_submit_idx += 1
+
+                def _pop_next_raster() -> (
+                    tuple[bytes, str, int, int, Image.Image] | None
+                ):
+                    nonlocal next_submit_idx
+                    if not use_streaming_pool or executor is None:
+                        return None
+                    fut = pending_futures.popleft()
+                    while (
+                        next_submit_idx < total_pages
+                        and len(pending_futures) < prefetch_limit
+                    ):
+                        pending_futures.append(
+                            executor.submit(
+                                _parallel_raster_row,
+                                (
+                                    image_paths[next_submit_idx],
+                                    rotate_landscape_90,
+                                    erase_colorsoft_rainbow,
+                                    rainbow_use_gpu,
+                                    target,
+                                    auto_crop_comic_page,
+                                ),
+                            )
+                        )
+                        next_submit_idx += 1
+                    return fut.result()
+
                 progress_stride = 1 if total_pages <= 120 else max(1, total_pages // 20)
                 if erase_colorsoft_rainbow:
                     if rainbow_use_gpu:
                         logger.info(
-                            "[kdf] 彩虹纹流程 GPU 模式: %s", gpu_runtime_status()
+                            "[kdf] Colorsoft GPU status: %s", gpu_runtime_status()
                         )
                     else:
-                        logger.info("[kdf] 彩虹纹流程 GPU 模式: off（按参数使用 CPU）")
+                        logger.info("[kdf] Colorsoft GPU status: off (CPU)")
 
                 idx = 0
-                while idx < len(image_paths):
+                while idx < total_pages:
                     img_path = image_paths[idx]
                     page_no = idx + 1
                     if (
@@ -781,57 +725,32 @@ class ImageKdfWriter:
                         or (page_no % progress_stride == 0)
                     ):
                         logger.info(
-                            "[kdf] 单书进度 %d/%d (%.1f%%) - %s",
+                            "[kdf] Page progress %d/%d (%.1f%%) - %s",
                             page_no,
                             total_pages,
                             (page_no * 100.0) / max(1, total_pages),
                             img_path.name,
                         )
-                    pr = preloaded_rasters[idx] if use_parallel_colorsoft else None
+
                     if idx in spread_pair_starts:
-                        logger.debug(
-                            "[kdf] 写入双页 spread [%d-%d/%d]: section+resources <- %s, %s",
-                            page_no,
-                            page_no + 1,
-                            len(image_paths),
-                            img_path,
-                            image_paths[idx + 1],
+                        pr1 = _pop_next_raster()
+                        pr2 = _pop_next_raster()
+                        section_id, spm_list, res_ids, aux_ids = (
+                            self._add_facing_image_section(
+                                [img_path, image_paths[idx + 1]],
+                                virtual_panel_axis=virtual_panel_axis,
+                                rotate_landscape_90=rotate_landscape_90,
+                                erase_colorsoft_rainbow=erase_colorsoft_rainbow,
+                                preloaded_rasters=(
+                                    [pr1, pr2] if use_streaming_pool else None
+                                ),
+                                rainbow_use_gpu=rainbow_use_gpu,
+                                target=target,
+                                auto_crop_comic_page=auto_crop_comic_page,
+                            )
                         )
                         if layout_view == "virtual":
-                            section_id, spm_list, res_ids, aux_ids = (
-                                self._add_facing_image_section(
-                                    [img_path, image_paths[idx + 1]],
-                                    virtual_panel_axis=virtual_panel_axis,
-                                    rotate_landscape_90=rotate_landscape_90,
-                                    erase_colorsoft_rainbow=erase_colorsoft_rainbow,
-                                    preloaded_rasters=(
-                                        [pr, preloaded_rasters[idx + 1]]
-                                        if use_parallel_colorsoft
-                                        else None
-                                    ),
-                                    rainbow_use_gpu=rainbow_use_gpu,
-                                    target=target,
-                                    auto_crop_comic_page=auto_crop_comic_page,
-                                )
-                            )
                             authoring_aux_ids.extend(aux_ids)
-                        else:
-                            section_id, spm_list, res_ids, _ = (
-                                self._add_facing_image_section(
-                                    [img_path, image_paths[idx + 1]],
-                                    virtual_panel_axis=virtual_panel_axis,
-                                    rotate_landscape_90=rotate_landscape_90,
-                                    erase_colorsoft_rainbow=erase_colorsoft_rainbow,
-                                    preloaded_rasters=(
-                                        [pr, preloaded_rasters[idx + 1]]
-                                        if use_parallel_colorsoft
-                                        else None
-                                    ),
-                                    rainbow_use_gpu=rainbow_use_gpu,
-                                    target=target,
-                                    auto_crop_comic_page=auto_crop_comic_page,
-                                )
-                            )
                         section_ids.append(section_id)
                         all_structure_ids[section_id] = spm_list
                         if idx == cover_idx or idx + 1 == cover_idx:
@@ -839,12 +758,7 @@ class ImageKdfWriter:
                         idx += 2
                         continue
 
-                    logger.debug(
-                        "[kdf] 写入固定版式页 [%d/%d]: section+resource <- %s",
-                        page_no,
-                        len(image_paths),
-                        img_path,
-                    )
+                    pr = _pop_next_raster()
                     if layout_view == "virtual":
                         section_id, spm_list, res_id, aux_id = (
                             self._add_virtual_panel_image_section(
@@ -879,14 +793,10 @@ class ImageKdfWriter:
                 if layout_view == "virtual":
                     authoring_root_id = self._insert_authoring_root(authoring_aux_ids)
 
-                logger.debug("[kdf] 写入 book_metadata 与 content_features")
                 self._insert_book_metadata(
                     first_cover_res,
                     layout_view=layout_view,
                     has_page_spreads=bool(spread_pair_starts),
-                )
-                logger.debug(
-                    "[kdf] 写入 document_data / metadata（阅读顺序与 sections）"
                 )
                 self._create_document_data(
                     section_ids,
@@ -895,16 +805,12 @@ class ImageKdfWriter:
                     layout_view=layout_view,
                     authoring_root_id=authoring_root_id,
                 )
-                logger.debug("[kdf] 写入 yj.section_pid_count_map")
                 self._create_section_pid_count_map(all_structure_ids)
                 self.conn.commit()
             except BaseException:
                 self.conn.rollback()
                 raise
-            # 不写入 location_map（$550）：kfxlib 要求 value 为 IonList[IonStruct{$182:...}]；
-            # 单 struct + reading_order_name/locations 会在 fix_kpf_prepub_book 里迭代到 IonSymbol 而崩溃。
-            # Calibre KFX Output 会在 is_kpf_prepub 时用 generate_approximate_locations 补全 $550。
-            logger.debug("[kdf] 提交事务并关闭 SQLite")
+
             self.conn.close()
             self.conn = None
             _install_db_from_temp(tmp_db, db_path)
@@ -917,11 +823,13 @@ class ImageKdfWriter:
                 self.conn = None
             tmp_db.unlink(missing_ok=True)
             raise
-        logger.debug("[kdf] KDF 生成完毕")
+        finally:
+            if executor is not None:
+                for fut in pending_futures:
+                    fut.cancel()
+                executor.shutdown(wait=False)
 
     def _create_kdf_tables(self, db_path: Path) -> None:
-        # isolation_level=None：显式 BEGIN/COMMIT，避免每条 INSERT 单独提交
-        # timeout：缓解 Windows 上短暂 SQLITE_BUSY / 外进程扫盘导致的锁竞争
         self.conn = sqlite3.connect(
             db_path,
             isolation_level=None,
@@ -931,14 +839,30 @@ class ImageKdfWriter:
 
     def _insert_ion_symbol_table(self) -> None:
         max_id = 9 + len(YJ_SYMBOLS) + len(YJ_CONVERSION_SYMBOLS)
-        conversion_symbols = ", ".join(f'"{x}"' for x in YJ_CONVERSION_SYMBOLS)
-        ion_str = f"""{{
- max_id: {max_id},
- imports: [{{name: "YJ_symbols", version: 10, max_id: {len(YJ_SYMBOLS)}}}],
- symbols: [{conversion_symbols}],
- }}
- """
-        self._insert_blob_fragment("$ion_symbol_table", ion_str, "$ion_symbol_table")
+        ion_val = _struct(
+            {
+                "max_id": IonPyInt.from_value(IonType.INT, max_id),
+                "imports": IonPyList.from_value(
+                    IonType.LIST,
+                    [
+                        _struct(
+                            {
+                                "name": "YJ_symbols",
+                                "version": IonPyInt.from_value(IonType.INT, 10),
+                                "max_id": IonPyInt.from_value(
+                                    IonType.INT, len(YJ_SYMBOLS)
+                                ),
+                            }
+                        )
+                    ],
+                ),
+                "symbols": IonPyList.from_value(
+                    IonType.LIST, list(YJ_CONVERSION_SYMBOLS)
+                ),
+            },
+            "$ion_symbol_table",
+        )
+        self._insert_blob_fragment("$ion_symbol_table", ion_val)
         self._insert_fragment("max_id", "blob", simpleion.dumps(max_id, binary=True))
         self._insert_fragment_properties(
             [
@@ -951,7 +875,6 @@ class ImageKdfWriter:
         self, fragment_id: str, payload_type: str, payload_value: str | bytes
     ) -> None:
         assert self.conn is not None
-        # BLOB 列若写入 str，sqlite 读回仍是 str，KFX/kfxlib 的 prep_payload_blob 需要 bytes
         if isinstance(payload_value, str):
             payload_value = payload_value.encode("utf-8")
         self.conn.execute(
@@ -986,25 +909,33 @@ class ImageKdfWriter:
             ),
         )
 
-    def _add_thumbnail_resource(self, image_bytes: bytes) -> str | None:
+    def _add_thumbnail_resource(
+        self,
+        image_bytes: bytes,
+        *,
+        source_image: Image.Image | None = None,
+    ) -> str | None:
         """Store a page thumbnail and return its KFX resource symbol name."""
-        generated = _make_page_thumbnail(image_bytes)
+        assert self.res_dir is not None
+        generated = _make_page_thumbnail(image_bytes, source_image=source_image)
         if generated is None:
             return None
         thumbnail_bytes, width, height = generated
         thumbnail_id = self.create_fragment_id("e")
         location_id = self.create_fragment_id("rsrc")
-        if self.res_dir is not None:
-            (self.res_dir / location_id).write_bytes(thumbnail_bytes)
+        (self.res_dir / location_id).write_bytes(thumbnail_bytes)
 
-        thumbnail_ion = f"""{{
- format: jpg,
- location: "{location_id}",
- resource_width: {width},
- resource_name: kfx_id::"{thumbnail_id}",
- resource_height: {height}
-}}"""
-        self._insert_blob_fragment(thumbnail_id, thumbnail_ion, "external_resource")
+        thumbnail_ion = _struct(
+            {
+                "format": _sym("jpg"),
+                "location": location_id,
+                "resource_width": IonPyInt.from_value(IonType.INT, width),
+                "resource_name": _kfx_id(thumbnail_id),
+                "resource_height": IonPyInt.from_value(IonType.INT, height),
+            },
+            "external_resource",
+        )
+        self._insert_blob_fragment(thumbnail_id, thumbnail_ion)
         self._insert_fragment_properties(
             [
                 (thumbnail_id, "child", location_id),
@@ -1022,9 +953,6 @@ class ImageKdfWriter:
         layout_view: Literal["fixed", "virtual"] = "fixed",
         has_page_spreads: bool = False,
     ) -> None:
-        # 勿在 kindle_title_metadata 中写入 cde_content_type / ASIN 等：kpf_container 据此会把
-        # is_kpf_prepub=False，从而跳过 fix_kpf_prepub_book（不生成 $389/$264/$265/$419/$550），
-        # 且 $609 的 fragment.fid 与 section_name 的 -spm 规则不一致。PDOC 由 kpf_to_kfx 里 YJ_Metadata 写入。
         metadata: list[dict[str, object]] = [
             {
                 "key": "book_id",
@@ -1034,13 +962,10 @@ class ImageKdfWriter:
             },
         ]
         if cover_res_id:
-            # kfx_id 与页资源 fid 一致；单文件 KFX 导出时 kpf_to_kfx 会把该值规范为 str。
             metadata.append(
                 {
                     "key": "cover_image",
-                    "value": IonPyText.from_value(
-                        IonType.STRING, cover_res_id, ("kfx_id",)
-                    ),
+                    "value": _kfx_id(cover_res_id),
                 }
             )
         for metadata_key in ("language", "title", "description", "author", "publisher"):
@@ -1060,8 +985,7 @@ class ImageKdfWriter:
         if has_page_spreads:
             capability_metadata.append({"key": "yj_double_page_spread", "value": 1})
 
-        ion = IonPyDict.from_value(
-            IonType.STRUCT,
+        ion = _struct(
             {
                 "categorised_metadata": [
                     {
@@ -1085,7 +1009,7 @@ class ImageKdfWriter:
                     {"category": "kindle_title_metadata", "metadata": metadata},
                 ]
             },
-            ("book_metadata",),
+            "book_metadata",
         )
         self._insert_blob_fragment("book_metadata", ion)
         self._insert_fragment_property("book_metadata", "element_type", "book_metadata")
@@ -1099,76 +1023,115 @@ class ImageKdfWriter:
         layout_view: Literal["fixed", "virtual"] = "fixed",
         has_page_spreads: bool = False,
     ) -> None:
-        spread_feature = (
-            """{
- namespace: "com.amazon.yjconversion",
- key: "yj_double_page_spread",
- version_info: {version: {major_version: 1, minor_version: 0}}
- },"""
-            if has_page_spreads
-            else ""
+        primary_key = (
+            "yj_non_pdf_fixed_layout" if layout_view == "virtual" else "reflow-style"
         )
-        if layout_view == "virtual":
-            ion_text = """{
- kfx_id: content_features,
- features: [
- {
- namespace: "com.amazon.yjconversion",
- key: "yj_non_pdf_fixed_layout",
- version_info: {version: {major_version: 2, minor_version: 0}}
- },
-__SPREAD_FEATURE__
- {
- namespace: "com.amazon.yjconversion",
- key: "yj_thumbnails_present",
- version_info: {version: {major_version: 1, minor_version: 0}}
- }
- ]
-}""".replace(
-                "__SPREAD_FEATURE__", spread_feature
+        primary_major = 2 if layout_view == "virtual" else 1
+        features: list[IonPyDict] = [
+            _struct(
+                {
+                    "namespace": "com.amazon.yjconversion",
+                    "key": primary_key,
+                    "version_info": _struct(
+                        {
+                            "version": _struct(
+                                {
+                                    "major_version": IonPyInt.from_value(
+                                        IonType.INT, primary_major
+                                    ),
+                                    "minor_version": IonPyInt.from_value(
+                                        IonType.INT, 0
+                                    ),
+                                }
+                            )
+                        }
+                    ),
+                }
             )
-        else:
-            ion_text = """{
- kfx_id: content_features,
- features: [
- {
- namespace: "com.amazon.yjconversion",
- key: "reflow-style",
- version_info: {version: {major_version: 1, minor_version: 0}}
- },
-__SPREAD_FEATURE__
- {
- namespace: "com.amazon.yjconversion",
- key: "yj_thumbnails_present",
- version_info: {version: {major_version: 1, minor_version: 0}}
- }
- ]
-}""".replace(
-                "__SPREAD_FEATURE__", spread_feature
+        ]
+        if has_page_spreads:
+            features.append(
+                _struct(
+                    {
+                        "namespace": "com.amazon.yjconversion",
+                        "key": "yj_double_page_spread",
+                        "version_info": _struct(
+                            {
+                                "version": _struct(
+                                    {
+                                        "major_version": IonPyInt.from_value(
+                                            IonType.INT, 1
+                                        ),
+                                        "minor_version": IonPyInt.from_value(
+                                            IonType.INT, 0
+                                        ),
+                                    }
+                                )
+                            }
+                        ),
+                    }
+                )
             )
-        self._insert_blob_fragment("content_features", ion_text, "content_features")
+        features.append(
+            _struct(
+                {
+                    "namespace": "com.amazon.yjconversion",
+                    "key": "yj_thumbnails_present",
+                    "version_info": _struct(
+                        {
+                            "version": _struct(
+                                {
+                                    "major_version": IonPyInt.from_value(
+                                        IonType.INT, 1
+                                    ),
+                                    "minor_version": IonPyInt.from_value(
+                                        IonType.INT, 0
+                                    ),
+                                }
+                            )
+                        }
+                    ),
+                }
+            )
+        )
+        ion = _struct(
+            {
+                "kfx_id": _sym("content_features"),
+                "features": IonPyList.from_value(IonType.LIST, features),
+            },
+            "content_features",
+        )
+        self._insert_blob_fragment("content_features", ion)
         self._insert_fragment_property(
             "content_features", "element_type", "content_features"
         )
 
     def _insert_authoring_root(self, resource_aux_ids: list[str]) -> str:
-        """Kindle Create 虚拟视图：document_data.auxiliary_data.yj.authoring 指向根 auxiliary。"""
+        """Create root auxiliary_data fragment for virtual panel layout."""
         if not resource_aux_ids:
-            raise ValueError("virtual layout 需要至少一页图源 auxiliary。")
+            raise ValueError("virtual layout requires at least one source auxiliary.")
         root_id = self.create_fragment_id("d")
-        parts = ",\n ".join(f'kfx_id::"{x}"' for x in resource_aux_ids)
-        ion_text = f"""{{
- kfx_id: kfx_id::"{root_id}",
- metadata: [
- {{
- key: "auxData_resource_list",
- value: [
- {parts}
- ]
- }}
- ]
-}}"""
-        self._insert_blob_fragment(root_id, ion_text, "auxiliary_data")
+        ion = _struct(
+            {
+                "kfx_id": _kfx_id(root_id),
+                "metadata": IonPyList.from_value(
+                    IonType.LIST,
+                    [
+                        _struct(
+                            {
+                                "key": "auxData_resource_list",
+                                "value": IonPyList.from_value(
+                                    IonType.LIST,
+                                    [_kfx_id(x) for x in resource_aux_ids],
+                                ),
+                            }
+                        )
+                    ],
+                ),
+            },
+            "auxiliary_data",
+        )
+        self._insert_blob_fragment(root_id, ion)
         self._insert_fragment_property(root_id, "element_type", "auxiliary_data")
         return root_id
 
@@ -1179,18 +1142,18 @@ __SPREAD_FEATURE__
         virtual_panel_axis: Literal["vertical", "horizontal"],
         rotate_landscape_90: bool,
         erase_colorsoft_rainbow: bool,
-        preloaded_rasters: list[tuple[bytes, str, int, int] | None] | None,
+        preloaded_rasters: list[tuple[bytes, str, int, int, Image.Image] | None] | None,
         rainbow_use_gpu: bool,
-        target: dict[str, Any],
-        auto_crop_comic_page: bool,
+        target: dict[str, Any] | None,
+        auto_crop_comic_page: Literal[False, "keep_ratio", "full"],
     ) -> tuple[str, list[tuple[str, int]], list[str], list[str]]:
-        """Write two page images as one KDF ``page_spread`` reading section."""
+        """Write two page images as one KDF page_spread reading section."""
         if len(image_paths) != 2:
-            raise ValueError(
-                "Una sección page_spread requiere exactamente dos páginas."
-            )
+            raise ValueError("A page_spread section requires exactly two pages.")
         assert self.res_dir is not None
-        axis_ion = "vertical" if virtual_panel_axis == "vertical" else "horizontal"
+        axis_sym = _sym(
+            "vertical" if virtual_panel_axis == "vertical" else "horizontal"
+        )
 
         section_id = self.create_fragment_id("c")
         template_id = self.create_fragment_id("i")
@@ -1205,149 +1168,207 @@ __SPREAD_FEATURE__
                 preloaded_rasters[page_index] if preloaded_rasters is not None else None
             )
             if preloaded is None:
-                image_bytes, ion_fmt, width, height = _load_page_raster_for_kdf(
-                    image_path,
-                    rotate_landscape_90=rotate_landscape_90,
-                    erase_colorsoft_rainbow=erase_colorsoft_rainbow,
-                    rainbow_use_gpu=rainbow_use_gpu,
-                    target=target,
-                    auto_crop_comic_page=auto_crop_comic_page,
+                image_bytes, ion_fmt, width, height, decoded_im = (
+                    _load_page_raster_for_kdf(
+                        image_path,
+                        rotate_landscape_90=rotate_landscape_90,
+                        erase_colorsoft_rainbow=erase_colorsoft_rainbow,
+                        rainbow_use_gpu=rainbow_use_gpu,
+                        target=target,
+                        auto_crop_comic_page=auto_crop_comic_page,
+                    )
                 )
             else:
-                image_bytes, ion_fmt, width, height = preloaded
+                image_bytes, ion_fmt, width, height, decoded_im = preloaded
 
-            outer_id = self.create_fragment_id("i")
-            inner_id = self.create_fragment_id("i")
-            image_struct_id = self.create_fragment_id("i")
-            resource_id = self.create_fragment_id("e")
-            location_id = self.create_fragment_id("rsrc")
-            aux_id = self.create_fragment_id("d")
-            thumbnail_id = self._add_thumbnail_resource(image_bytes)
-            thumbnail_field = (
-                f',\n thumbnails: kfx_id::"{thumbnail_id}"' if thumbnail_id else ""
-            )
+            try:
+                outer_id = self.create_fragment_id("i")
+                inner_id = self.create_fragment_id("i")
+                image_struct_id = self.create_fragment_id("i")
+                resource_id = self.create_fragment_id("e")
+                location_id = self.create_fragment_id("rsrc")
+                aux_id = self.create_fragment_id("d")
+                thumbnail_id = self._add_thumbnail_resource(
+                    image_bytes, source_image=decoded_im
+                )
 
-            (self.res_dir / location_id).write_bytes(image_bytes)
-            aux_text = f"""{{
- kfx_id: kfx_id::"{aux_id}",
- metadata: [
- {{key: "location", value: {json.dumps(str(image_path.resolve()), ensure_ascii=False)}}},
- {{key: "modified_time", value: "{int(image_path.stat().st_mtime)}"}},
- {{key: "size", value: "{len(image_bytes)}"}},
- {{key: "type", value: "resource"}},
- {{key: "resource_stream", value: "{location_id}"}}
- ]
-}}"""
-            self._insert_blob_fragment(aux_id, aux_text, "auxiliary_data")
-            self._insert_fragment_property(aux_id, "element_type", "auxiliary_data")
+                (self.res_dir / location_id).write_bytes(image_bytes)
+                resolved_path = str(image_path.resolve())
+                mtime_val = str(int(image_path.stat().st_mtime))
+                aux_ion = _struct(
+                    {
+                        "kfx_id": _kfx_id(aux_id),
+                        "metadata": IonPyList.from_value(
+                            IonType.LIST,
+                            [
+                                _struct({"key": "location", "value": resolved_path}),
+                                _struct({"key": "modified_time", "value": mtime_val}),
+                                _struct(
+                                    {"key": "size", "value": str(len(image_bytes))}
+                                ),
+                                _struct({"key": "type", "value": "resource"}),
+                                _struct(
+                                    {"key": "resource_stream", "value": location_id}
+                                ),
+                            ],
+                        ),
+                    },
+                    "auxiliary_data",
+                )
+                self._insert_blob_fragment(aux_id, aux_ion)
+                self._insert_fragment_property(aux_id, "element_type", "auxiliary_data")
 
-            resource_text = f"""{{
- format: {ion_fmt},
- location: "{location_id}",
- auxiliary_data: kfx_id::"{aux_id}",
- resource_width: {width}.0e0,
- resource_name: kfx_id::"{resource_id}",
- resource_height: {height}.0e0{thumbnail_field}
-}}"""
-            self._insert_blob_fragment(resource_id, resource_text, "external_resource")
-            properties = [
-                (resource_id, "child", location_id),
-                (resource_id, "element_type", "external_resource"),
-                (location_id, "element_type", "bcRawMedia"),
-            ]
-            if thumbnail_id:
-                properties.append((resource_id, "child", thumbnail_id))
-            self._insert_fragment_properties(properties)
-            self._insert_fragment(location_id, "blob", image_bytes)
+                res_fields: dict[str, Any] = {
+                    "format": _sym(ion_fmt),
+                    "location": location_id,
+                    "auxiliary_data": _kfx_id(aux_id),
+                    "resource_width": IonPyFloat.from_value(
+                        IonType.FLOAT, float(width)
+                    ),
+                    "resource_name": _kfx_id(resource_id),
+                    "resource_height": IonPyFloat.from_value(
+                        IonType.FLOAT, float(height)
+                    ),
+                }
+                if thumbnail_id:
+                    res_fields["thumbnails"] = _kfx_id(thumbnail_id)
+                self._insert_blob_fragment(
+                    resource_id, _struct(res_fields, "external_resource")
+                )
 
-            image_text = f"""{{
- kfx_id: kfx_id::"{image_struct_id}",
- width: {width},
- resource_name: kfx_id::"{resource_id}",
- height: {height},
- sizing_bounds: content_bounds,
- type: image,
- position: fixed
-}}"""
-            self._insert_blob_fragment(image_struct_id, image_text, "structure")
-            self._insert_fragment_properties(
-                [
-                    (image_struct_id, "element_type", "structure"),
-                    (image_struct_id, "child", resource_id),
+                properties = [
+                    (resource_id, "child", location_id),
+                    (resource_id, "element_type", "external_resource"),
+                    (location_id, "element_type", "bcRawMedia"),
                 ]
-            )
+                if thumbnail_id:
+                    properties.append((resource_id, "child", thumbnail_id))
+                self._insert_fragment_properties(properties)
+                self._insert_fragment(location_id, "blob", image_bytes)
 
-            inner_text = f"""{{
- kfx_id: kfx_id::"{inner_id}",
- width: {width},
- height: {height},
- sizing_bounds: content_bounds,
- layout: {axis_ion},
- type: container,
- content_list: [kfx_id::"{image_struct_id}"]
-}}"""
-            self._insert_blob_fragment(inner_id, inner_text, "structure")
-            self._insert_fragment_properties(
-                [
-                    (inner_id, "element_type", "structure"),
-                    (inner_id, "child", image_struct_id),
-                ]
-            )
+                image_ion = _struct(
+                    {
+                        "kfx_id": _kfx_id(image_struct_id),
+                        "width": IonPyInt.from_value(IonType.INT, width),
+                        "resource_name": _kfx_id(resource_id),
+                        "height": IonPyInt.from_value(IonType.INT, height),
+                        "sizing_bounds": _sym("content_bounds"),
+                        "type": _sym("image"),
+                        "position": _sym("fixed"),
+                    },
+                    "structure",
+                )
+                self._insert_blob_fragment(image_struct_id, image_ion)
+                self._insert_fragment_properties(
+                    [
+                        (image_struct_id, "element_type", "structure"),
+                        (image_struct_id, "child", resource_id),
+                    ]
+                )
 
-            outer_text = f"""{{
- kfx_id: kfx_id::"{outer_id}",
- writing_mode: horizontal_tb,
- direction: ltr,
- font_size: 16.0e0,
- fixed_width: {width},
- fixed_height: {height},
- layout: scale_fit,
- float: center,
- type: container,
- content_list: [kfx_id::"{inner_id}"]
-}}"""
-            self._insert_blob_fragment(outer_id, outer_text, "structure")
-            self._insert_fragment_properties(
-                [
-                    (outer_id, "element_type", "structure"),
-                    (outer_id, "child", inner_id),
-                ]
-            )
+                inner_ion = _struct(
+                    {
+                        "kfx_id": _kfx_id(inner_id),
+                        "width": IonPyInt.from_value(IonType.INT, width),
+                        "height": IonPyInt.from_value(IonType.INT, height),
+                        "sizing_bounds": _sym("content_bounds"),
+                        "layout": axis_sym,
+                        "type": _sym("container"),
+                        "content_list": IonPyList.from_value(
+                            IonType.LIST, [_kfx_id(image_struct_id)]
+                        ),
+                    },
+                    "structure",
+                )
+                self._insert_blob_fragment(inner_id, inner_ion)
+                self._insert_fragment_properties(
+                    [
+                        (inner_id, "element_type", "structure"),
+                        (inner_id, "child", image_struct_id),
+                    ]
+                )
 
-            page_nodes.append(
-                (outer_id, inner_id, image_struct_id, resource_id, location_id, aux_id)
-            )
-            resource_ids.append(resource_id)
-            aux_ids.append(aux_id)
-            spm_list.extend(
-                [
-                    (outer_id, len(spm_list)),
-                    (inner_id, len(spm_list) + 1),
-                    (image_struct_id, len(spm_list) + 2),
-                ]
-            )
+                outer_ion = _struct(
+                    {
+                        "kfx_id": _kfx_id(outer_id),
+                        "writing_mode": _sym("horizontal_tb"),
+                        "direction": _sym("ltr"),
+                        "font_size": IonPyFloat.from_value(IonType.FLOAT, 16.0),
+                        "fixed_width": IonPyInt.from_value(IonType.INT, width),
+                        "fixed_height": IonPyInt.from_value(IonType.INT, height),
+                        "layout": _sym("scale_fit"),
+                        "float": _sym("center"),
+                        "type": _sym("container"),
+                        "content_list": IonPyList.from_value(
+                            IonType.LIST, [_kfx_id(inner_id)]
+                        ),
+                    },
+                    "structure",
+                )
+                self._insert_blob_fragment(outer_id, outer_ion)
+                self._insert_fragment_properties(
+                    [
+                        (outer_id, "element_type", "structure"),
+                        (outer_id, "child", inner_id),
+                    ]
+                )
 
-        panels = ",\n ".join(f'kfx_id::"{outer_id}"' for outer_id, *_ in page_nodes)
-        section_text = f"""{{
- section_name: kfx_id::"{section_id}",
- page_templates: [
- structure::{{
- kfx_id: kfx_id::"{template_id}",
- story_name: kfx_id::"{story_id}",
- virtual_panel: enabled,
- layout: page_spread,
- type: container
- }}
- ]
-}}"""
-        self._insert_blob_fragment(section_id, section_text, "section")
+                page_nodes.append(
+                    (
+                        outer_id,
+                        inner_id,
+                        image_struct_id,
+                        resource_id,
+                        location_id,
+                        aux_id,
+                    )
+                )
+                resource_ids.append(resource_id)
+                aux_ids.append(aux_id)
+                spm_list.extend(
+                    [
+                        (outer_id, len(spm_list)),
+                        (inner_id, len(spm_list) + 1),
+                        (image_struct_id, len(spm_list) + 2),
+                    ]
+                )
+            finally:
+                decoded_im.close()
+
+        section_ion = _struct(
+            {
+                "section_name": _kfx_id(section_id),
+                "page_templates": IonPyList.from_value(
+                    IonType.LIST,
+                    [
+                        _struct(
+                            {
+                                "kfx_id": _kfx_id(template_id),
+                                "story_name": _kfx_id(story_id),
+                                "virtual_panel": _sym("enabled"),
+                                "layout": _sym("page_spread"),
+                                "type": _sym("container"),
+                            },
+                            "structure",
+                        )
+                    ],
+                ),
+            },
+            "section",
+        )
+        self._insert_blob_fragment(section_id, section_ion)
         self._insert_fragment_property(section_id, "element_type", "section")
 
-        storyline_text = f"""{{
- story_name: kfx_id::"{story_id}",
- content_list: [{panels}]
-}}"""
-        self._insert_blob_fragment(story_id, storyline_text, "storyline")
+        storyline_ion = _struct(
+            {
+                "story_name": _kfx_id(story_id),
+                "content_list": IonPyList.from_value(
+                    IonType.LIST, [_kfx_id(node[0]) for node in page_nodes]
+                ),
+            },
+            "storyline",
+        )
+        self._insert_blob_fragment(story_id, storyline_ion)
         storyline_properties = [
             (story_id, "element_type", "storyline"),
             (story_id, "child", story_id),
@@ -1355,14 +1376,25 @@ __SPREAD_FEATURE__
         storyline_properties.extend((story_id, "child", node[0]) for node in page_nodes)
         self._insert_fragment_properties(storyline_properties)
 
-        spm_text = (
-            f'{{section_name: kfx_id::"{section_id}", contains: '
-            f'[[{spm_list[0][1] + 1}, kfx_id::"{template_id}"], '
-            + ", ".join(f'[{pid + 1}, kfx_id::"{fid}"]' for fid, pid in spm_list[1:])
-            + "]}"
+        contains_items = [
+            IonPyList.from_value(
+                IonType.LIST,
+                [
+                    IonPyInt.from_value(IonType.INT, pid + 1),
+                    _kfx_id(fid),
+                ],
+            )
+            for fid, pid in spm_list
+        ]
+        spm_ion = _struct(
+            {
+                "section_name": _kfx_id(section_id),
+                "contains": IonPyList.from_value(IonType.LIST, contains_items),
+            },
+            "section_position_id_map",
         )
         spm_id = f"{section_id}-spm"
-        self._insert_blob_fragment(spm_id, spm_text, "section_position_id_map")
+        self._insert_blob_fragment(spm_id, spm_ion)
         self._insert_fragment_property(
             spm_id, "element_type", "section_position_id_map"
         )
@@ -1377,173 +1409,251 @@ __SPREAD_FEATURE__
         rotate_landscape_90: bool = False,
         erase_colorsoft_rainbow: bool = False,
         virtual_panel_axis: Literal["vertical", "horizontal"] = "vertical",
-        preloaded_raster: tuple[bytes, str, int, int] | None = None,
+        preloaded_raster: tuple[bytes, str, int, int, Image.Image] | None = None,
         rainbow_use_gpu: bool = False,
         target: dict[str, Any] | None = None,
         auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
     ) -> tuple[str, list[tuple[str, int]], str, str]:
-        """虚拟视图（对齐 Kindle Create）：页模板 ``virtual_panel: enabled``、SPM 三槽、中层 ``layout: vertical|horizontal``。"""
+        """Virtual panel layout with virtual_panel: enabled and three SPM slots."""
         assert self.res_dir is not None
         if preloaded_raster is not None:
-            image_bytes, ion_fmt, im_width, im_height = preloaded_raster
+            image_bytes, ion_fmt, im_width, im_height, decoded_im = preloaded_raster
         else:
-            image_bytes, ion_fmt, im_width, im_height = _load_page_raster_for_kdf(
-                image_path,
-                rotate_landscape_90=rotate_landscape_90,
-                erase_colorsoft_rainbow=erase_colorsoft_rainbow,
-                rainbow_use_gpu=rainbow_use_gpu,
-                target=target,
-                auto_crop_comic_page=auto_crop_comic_page,
+            image_bytes, ion_fmt, im_width, im_height, decoded_im = (
+                _load_page_raster_for_kdf(
+                    image_path,
+                    rotate_landscape_90=rotate_landscape_90,
+                    erase_colorsoft_rainbow=erase_colorsoft_rainbow,
+                    rainbow_use_gpu=rainbow_use_gpu,
+                    target=target,
+                    auto_crop_comic_page=auto_crop_comic_page,
+                )
             )
 
-        axis_ion = "vertical" if virtual_panel_axis == "vertical" else "horizontal"
-        section_id = self.create_fragment_id("c")
-        section_struct_id = self.create_fragment_id("i")
-        middle_id = self.create_fragment_id("i")
-        image_struct_id = self.create_fragment_id("i")
-        story_id = self.create_fragment_id("l")
-        aux_id = self.create_fragment_id("d")
+        try:
+            axis_sym = _sym(
+                "vertical" if virtual_panel_axis == "vertical" else "horizontal"
+            )
+            section_id = self.create_fragment_id("c")
+            section_struct_id = self.create_fragment_id("i")
+            middle_id = self.create_fragment_id("i")
+            image_struct_id = self.create_fragment_id("i")
+            story_id = self.create_fragment_id("l")
+            aux_id = self.create_fragment_id("d")
 
-        section_text = f"""{{
- section_name: kfx_id::"{section_id}",
- page_templates: [
- structure::{{
- kfx_id: kfx_id::"{section_struct_id}",
- story_name: kfx_id::"{story_id}",
- fixed_width: {im_width},
- virtual_panel: enabled,
- fixed_height: {im_height},
- layout: scale_fit,
- float: center,
- type: container
- }}
- ]
-}}"""
-        self._insert_blob_fragment(section_id, section_text, "section")
-        self._insert_fragment_property(section_id, "element_type", "section")
+            section_ion = _struct(
+                {
+                    "section_name": _kfx_id(section_id),
+                    "page_templates": IonPyList.from_value(
+                        IonType.LIST,
+                        [
+                            _struct(
+                                {
+                                    "kfx_id": _kfx_id(section_struct_id),
+                                    "story_name": _kfx_id(story_id),
+                                    "fixed_width": IonPyInt.from_value(
+                                        IonType.INT, im_width
+                                    ),
+                                    "virtual_panel": _sym("enabled"),
+                                    "fixed_height": IonPyInt.from_value(
+                                        IonType.INT, im_height
+                                    ),
+                                    "layout": _sym("scale_fit"),
+                                    "float": _sym("center"),
+                                    "type": _sym("container"),
+                                },
+                                "structure",
+                            )
+                        ],
+                    ),
+                },
+                "section",
+            )
+            self._insert_blob_fragment(section_id, section_ion)
+            self._insert_fragment_property(section_id, "element_type", "section")
 
-        storyline_text = f"""{{
- story_name: kfx_id::"{story_id}",
- content_list: [
- kfx_id::"{middle_id}"
- ]
-}}"""
-        self._insert_blob_fragment(story_id, storyline_text, "storyline")
-        self._insert_fragment_properties(
-            [
-                (story_id, "child", middle_id),
-                (story_id, "child", story_id),
-                (story_id, "element_type", "storyline"),
+            storyline_ion = _struct(
+                {
+                    "story_name": _kfx_id(story_id),
+                    "content_list": IonPyList.from_value(
+                        IonType.LIST, [_kfx_id(middle_id)]
+                    ),
+                },
+                "storyline",
+            )
+            self._insert_blob_fragment(story_id, storyline_ion)
+            self._insert_fragment_properties(
+                [
+                    (story_id, "child", middle_id),
+                    (story_id, "child", story_id),
+                    (story_id, "element_type", "storyline"),
+                ]
+            )
+
+            middle_ion = _struct(
+                {
+                    "kfx_id": _kfx_id(middle_id),
+                    "width": IonPyInt.from_value(IonType.INT, im_width),
+                    "height": IonPyInt.from_value(IonType.INT, im_height),
+                    "sizing_bounds": _sym("content_bounds"),
+                    "layout": axis_sym,
+                    "type": _sym("container"),
+                    "content_list": IonPyList.from_value(
+                        IonType.LIST, [_kfx_id(image_struct_id)]
+                    ),
+                },
+                "structure",
+            )
+            self._insert_blob_fragment(middle_id, middle_ion)
+            self._insert_fragment_properties(
+                [
+                    (middle_id, "element_type", "structure"),
+                    (middle_id, "child", image_struct_id),
+                ]
+            )
+
+            res_id = self.create_fragment_id("e")
+            res_loc_id = self.create_fragment_id("rsrc")
+            (self.res_dir / res_loc_id).write_bytes(image_bytes)
+            thumbnail_id = self._add_thumbnail_resource(
+                image_bytes, source_image=decoded_im
+            )
+
+            resolved_path = str(image_path.resolve())
+            mtime_s = str(int(image_path.stat().st_mtime))
+            size_s = str(len(image_bytes))
+
+            aux_ion = _struct(
+                {
+                    "kfx_id": _kfx_id(aux_id),
+                    "metadata": IonPyList.from_value(
+                        IonType.LIST,
+                        [
+                            _struct({"key": "location", "value": resolved_path}),
+                            _struct({"key": "modified_time", "value": mtime_s}),
+                            _struct({"key": "size", "value": size_s}),
+                            _struct({"key": "type", "value": "resource"}),
+                            _struct({"key": "resource_stream", "value": res_loc_id}),
+                        ],
+                    ),
+                },
+                "auxiliary_data",
+            )
+            self._insert_blob_fragment(aux_id, aux_ion)
+            self._insert_fragment_property(aux_id, "element_type", "auxiliary_data")
+
+            res_fields: dict[str, Any] = {
+                "format": _sym(ion_fmt),
+                "location": res_loc_id,
+                "auxiliary_data": _kfx_id(aux_id),
+                "resource_width": IonPyFloat.from_value(IonType.FLOAT, float(im_width)),
+                "resource_name": _kfx_id(res_id),
+                "resource_height": IonPyFloat.from_value(
+                    IonType.FLOAT, float(im_height)
+                ),
+            }
+            if thumbnail_id:
+                res_fields["thumbnails"] = _kfx_id(thumbnail_id)
+            self._insert_blob_fragment(res_id, _struct(res_fields, "external_resource"))
+
+            resource_properties = [
+                (res_id, "child", res_loc_id),
+                (res_id, "element_type", "external_resource"),
+                (res_loc_id, "element_type", "bcRawMedia"),
             ]
-        )
+            if thumbnail_id:
+                resource_properties.append((res_id, "child", thumbnail_id))
+            self._insert_fragment_properties(resource_properties)
+            self._insert_fragment(res_loc_id, "blob", image_bytes)
 
-        middle_text = f"""{{
- kfx_id: kfx_id::"{middle_id}",
- width: {im_width},
- height: {im_height},
- sizing_bounds: content_bounds,
- layout: {axis_ion},
- type: container,
- content_list: [
- kfx_id::"{image_struct_id}"
- ]
-}}"""
-        self._insert_blob_fragment(middle_id, middle_text, "structure")
-        self._insert_fragment_properties(
-            [
-                (middle_id, "element_type", "structure"),
-                (middle_id, "child", image_struct_id),
+            struct_ion = _struct(
+                {
+                    "kfx_id": _kfx_id(image_struct_id),
+                    "width": IonPyInt.from_value(IonType.INT, im_width),
+                    "resource_name": _kfx_id(res_id),
+                    "height": IonPyInt.from_value(IonType.INT, im_height),
+                    "sizing_bounds": _sym("content_bounds"),
+                    "type": _sym("image"),
+                    "position": _sym("fixed"),
+                },
+                "structure",
+            )
+            self._insert_blob_fragment(image_struct_id, struct_ion)
+            self._insert_fragment_properties(
+                [
+                    (image_struct_id, "element_type", "structure"),
+                    (image_struct_id, "child", res_id),
+                ]
+            )
+
+            spm_ion = _struct(
+                {
+                    "section_name": _kfx_id(section_id),
+                    "contains": IonPyList.from_value(
+                        IonType.LIST,
+                        [
+                            IonPyList.from_value(
+                                IonType.LIST,
+                                [
+                                    IonPyInt.from_value(IonType.INT, 1),
+                                    _kfx_id(section_struct_id),
+                                ],
+                            ),
+                            IonPyList.from_value(
+                                IonType.LIST,
+                                [
+                                    IonPyInt.from_value(IonType.INT, 2),
+                                    _kfx_id(middle_id),
+                                ],
+                            ),
+                            IonPyList.from_value(
+                                IonType.LIST,
+                                [
+                                    IonPyInt.from_value(IonType.INT, 3),
+                                    _kfx_id(image_struct_id),
+                                ],
+                            ),
+                        ],
+                    ),
+                },
+                "section_position_id_map",
+            )
+            spm_id = f"{section_id}-spm"
+            self._insert_blob_fragment(spm_id, spm_ion)
+            self._insert_fragment_property(
+                spm_id, "element_type", "section_position_id_map"
+            )
+            self._insert_section_auxiliary_data(section_id)
+
+            spm_list: list[tuple[str, int]] = [
+                (section_struct_id, 0),
+                (middle_id, 1),
+                (image_struct_id, 2),
             ]
-        )
-
-        res_id = self.create_fragment_id("e")
-        res_loc_id = self.create_fragment_id("rsrc")
-        dest = self.res_dir / res_loc_id
-        dest.write_bytes(image_bytes)
-        thumbnail_id = self._add_thumbnail_resource(image_bytes)
-        thumbnail_field = (
-            f',\n thumbnails: kfx_id::"{thumbnail_id}"' if thumbnail_id else ""
-        )
-
-        loc_json = json.dumps(str(image_path.resolve()), ensure_ascii=False)
-        mtime_s = str(int(image_path.stat().st_mtime))
-        size_s = str(len(image_bytes))
-
-        aux_text = f"""{{
- kfx_id: kfx_id::"{aux_id}",
- metadata: [
- {{key: "location", value: {loc_json}}},
- {{key: "modified_time", value: "{mtime_s}"}},
- {{key: "size", value: "{size_s}"}},
- {{key: "type", value: "resource"}},
- {{key: "resource_stream", value: "{res_loc_id}"}}
- ]
-}}"""
-        self._insert_blob_fragment(aux_id, aux_text, "auxiliary_data")
-        self._insert_fragment_property(aux_id, "element_type", "auxiliary_data")
-
-        # 勿写入带点的 Ion 字段名（如 yj.authoring.source_file_name）：kfxlib IonBinary 会解析为多值导致 decode 失败。
-        res_text = f"""{{
- format: {ion_fmt},
- location: "{res_loc_id}",
- auxiliary_data: kfx_id::"{aux_id}",
- resource_width: {im_width}.0e0,
- resource_name: kfx_id::"{res_id}",
- resource_height: {im_height}.0e0{thumbnail_field}
-}}"""
-        self._insert_blob_fragment(res_id, res_text, "external_resource")
-        resource_properties = [
-            (res_id, "child", res_loc_id),
-            (res_id, "element_type", "external_resource"),
-            (res_loc_id, "element_type", "bcRawMedia"),
-        ]
-        if thumbnail_id:
-            resource_properties.append((res_id, "child", thumbnail_id))
-        self._insert_fragment_properties(resource_properties)
-        self._insert_fragment(res_loc_id, "blob", image_bytes)
-
-        struct_text = f"""{{
- kfx_id: kfx_id::"{image_struct_id}",
- width: {im_width},
- resource_name: kfx_id::"{res_id}",
- height: {im_height},
- sizing_bounds: content_bounds,
- type: image,
- position: fixed
-}}"""
-        self._insert_blob_fragment(image_struct_id, struct_text, "structure")
-        self._insert_fragment_properties(
-            [
-                (image_struct_id, "element_type", "structure"),
-                (image_struct_id, "child", res_id),
-            ]
-        )
-
-        spm_text = f"""{{
- section_name: kfx_id::"{section_id}",
- contains: [[1, kfx_id::"{section_struct_id}"], [2, kfx_id::"{middle_id}"], [3, kfx_id::"{image_struct_id}"]]
-}}"""
-        spm_id = f"{section_id}-spm"
-        self._insert_blob_fragment(spm_id, spm_text, "section_position_id_map")
-        self._insert_fragment_property(
-            spm_id, "element_type", "section_position_id_map"
-        )
-        self._insert_section_auxiliary_data(section_id)
-
-        spm_list: list[tuple[str, int]] = [
-            (section_struct_id, 0),
-            (middle_id, 1),
-            (image_struct_id, 2),
-        ]
-        return section_id, spm_list, res_id, aux_id
+            return section_id, spm_list, res_id, aux_id
+        finally:
+            decoded_im.close()
 
     def _insert_section_auxiliary_data(self, section_id: str) -> None:
         ad_id = section_id + "-ad"
-        ion_text = f"""{{
- kfx_id: kfx_id::"{ad_id}",
- metadata: [{{key: "IS_TARGET_SECTION", value: true}}]
-}}"""
-        self._insert_blob_fragment(ad_id, ion_text, "auxiliary_data")
+        ion = _struct(
+            {
+                "kfx_id": _kfx_id(ad_id),
+                "metadata": IonPyList.from_value(
+                    IonType.LIST,
+                    [
+                        _struct(
+                            {
+                                "key": "IS_TARGET_SECTION",
+                                "value": IonPyBool.from_value(IonType.BOOL, True),
+                            }
+                        )
+                    ],
+                ),
+            },
+            "auxiliary_data",
+        )
+        self._insert_blob_fragment(ad_id, ion)
         self._insert_fragment_properties(
             [
                 (section_id, "child", ad_id),
@@ -1557,125 +1667,180 @@ __SPREAD_FEATURE__
         *,
         rotate_landscape_90: bool = False,
         erase_colorsoft_rainbow: bool = False,
-        preloaded_raster: tuple[bytes, str, int, int] | None = None,
+        preloaded_raster: tuple[bytes, str, int, int, Image.Image] | None = None,
         rainbow_use_gpu: bool = False,
         target: dict[str, Any] | None = None,
         auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
     ) -> tuple[str, list[tuple[str, int]], str]:
         assert self.res_dir is not None
         if preloaded_raster is not None:
-            image_bytes, ion_fmt, im_width, im_height = preloaded_raster
+            image_bytes, ion_fmt, im_width, im_height, decoded_im = preloaded_raster
         else:
-            image_bytes, ion_fmt, im_width, im_height = _load_page_raster_for_kdf(
-                image_path,
-                rotate_landscape_90=rotate_landscape_90,
-                erase_colorsoft_rainbow=erase_colorsoft_rainbow,
-                rainbow_use_gpu=rainbow_use_gpu,
-                target=target,
-                auto_crop_comic_page=auto_crop_comic_page,
+            image_bytes, ion_fmt, im_width, im_height, decoded_im = (
+                _load_page_raster_for_kdf(
+                    image_path,
+                    rotate_landscape_90=rotate_landscape_90,
+                    erase_colorsoft_rainbow=erase_colorsoft_rainbow,
+                    rainbow_use_gpu=rainbow_use_gpu,
+                    target=target,
+                    auto_crop_comic_page=auto_crop_comic_page,
+                )
             )
 
-        section_id = self.create_fragment_id("c")
-        section_struct_id = self.create_fragment_id("i")
-        story_id = self.create_fragment_id("l")
-        section_text = f"""{{
- section_name: kfx_id::"{section_id}",
- page_templates: [
- structure::{{
- kfx_id: kfx_id::"{section_struct_id}",
- story_name: kfx_id::"{story_id}",
- fixed_width: {im_width},
- fixed_height: {im_height},
- layout: scale_fit,
- float: center,
- type: container
- }}
- ]
-}}"""
-        self._insert_blob_fragment(section_id, section_text, "section")
-        self._insert_fragment_property(section_id, "element_type", "section")
+        try:
+            section_id = self.create_fragment_id("c")
+            section_struct_id = self.create_fragment_id("i")
+            story_id = self.create_fragment_id("l")
+            section_ion = _struct(
+                {
+                    "section_name": _kfx_id(section_id),
+                    "page_templates": IonPyList.from_value(
+                        IonType.LIST,
+                        [
+                            _struct(
+                                {
+                                    "kfx_id": _kfx_id(section_struct_id),
+                                    "story_name": _kfx_id(story_id),
+                                    "fixed_width": IonPyInt.from_value(
+                                        IonType.INT, im_width
+                                    ),
+                                    "fixed_height": IonPyInt.from_value(
+                                        IonType.INT, im_height
+                                    ),
+                                    "layout": _sym("scale_fit"),
+                                    "float": _sym("center"),
+                                    "type": _sym("container"),
+                                },
+                                "structure",
+                            )
+                        ],
+                    ),
+                },
+                "section",
+            )
+            self._insert_blob_fragment(section_id, section_ion)
+            self._insert_fragment_property(section_id, "element_type", "section")
 
-        struct_id = self.create_fragment_id("i")
-        storyline_text = f"""{{
- story_name: kfx_id::"{story_id}",
- content_list: [
- kfx_id::"{struct_id}"
- ]
-}}"""
-        self._insert_blob_fragment(story_id, storyline_text, "storyline")
-        self._insert_fragment_properties(
-            [
-                (story_id, "child", struct_id),
-                (story_id, "child", story_id),
-                (story_id, "element_type", "storyline"),
+            struct_id = self.create_fragment_id("i")
+            storyline_ion = _struct(
+                {
+                    "story_name": _kfx_id(story_id),
+                    "content_list": IonPyList.from_value(
+                        IonType.LIST, [_kfx_id(struct_id)]
+                    ),
+                },
+                "storyline",
+            )
+            self._insert_blob_fragment(story_id, storyline_ion)
+            self._insert_fragment_properties(
+                [
+                    (story_id, "child", struct_id),
+                    (story_id, "child", story_id),
+                    (story_id, "element_type", "storyline"),
+                ]
+            )
+
+            res_id = self.create_fragment_id("e")
+            res_loc_id = self.create_fragment_id("rsrc")
+            (self.res_dir / res_loc_id).write_bytes(image_bytes)
+            thumbnail_id = self._add_thumbnail_resource(
+                image_bytes, source_image=decoded_im
+            )
+
+            res_fields: dict[str, Any] = {
+                "format": _sym(ion_fmt),
+                "location": res_loc_id,
+                "resource_width": IonPyInt.from_value(IonType.INT, im_width),
+                "resource_name": _kfx_id(res_id),
+                "resource_height": IonPyInt.from_value(IonType.INT, im_height),
+            }
+            if thumbnail_id:
+                res_fields["thumbnails"] = _kfx_id(thumbnail_id)
+            self._insert_blob_fragment(res_id, _struct(res_fields, "external_resource"))
+
+            resource_properties = [
+                (res_id, "child", res_loc_id),
+                (res_id, "element_type", "external_resource"),
+                (res_loc_id, "element_type", "bcRawMedia"),
             ]
-        )
+            if thumbnail_id:
+                resource_properties.append((res_id, "child", thumbnail_id))
+            self._insert_fragment_properties(resource_properties)
+            self._insert_fragment(res_loc_id, "blob", image_bytes)
 
-        res_id = self.create_fragment_id("e")
-        res_loc_id = self.create_fragment_id("rsrc")
-        dest = self.res_dir / res_loc_id
-        dest.write_bytes(image_bytes)
-        thumbnail_id = self._add_thumbnail_resource(image_bytes)
-        thumbnail_field = (
-            f',\n thumbnails: kfx_id::"{thumbnail_id}"' if thumbnail_id else ""
-        )
-        # location 须为普通路径名（非 kfx_id）：kpf_fix_fragment 要求 IonString，并 fix 为 resource/<id> 与 $417 片段 fid 对齐
-        res_text = f"""{{
- format: {ion_fmt},
- location: "{res_loc_id}",
- resource_width: {im_width},
- resource_name: kfx_id::"{res_id}",
- resource_height: {im_height}{thumbnail_field}
-}}"""
-        self._insert_blob_fragment(res_id, res_text, "external_resource")
-        resource_properties = [
-            (res_id, "child", res_loc_id),
-            (res_id, "element_type", "external_resource"),
-            (res_loc_id, "element_type", "bcRawMedia"),
-        ]
-        if thumbnail_id:
-            resource_properties.append((res_id, "child", thumbnail_id))
-        self._insert_fragment_properties(resource_properties)
-        # 须用 blob 嵌入媒体：KPF 常仅含 book.kdf，无 zip 内 res/* 文件时 path 行无法加载，不会生成 $417，封面/内页图均丢失
-        self._insert_fragment(res_loc_id, "blob", image_bytes)
+            style_id = self.create_fragment_id("s")
+            style_ion = _struct(
+                {
+                    "font_size": _struct(
+                        {
+                            "value": IonPyFloat.from_value(IonType.FLOAT, 1.0),
+                            "unit": _sym("rem"),
+                        }
+                    ),
+                    "line_height": _struct(
+                        {
+                            "value": IonPyFloat.from_value(IonType.FLOAT, 1.0),
+                            "unit": _sym("lh"),
+                        }
+                    ),
+                    "style_name": _kfx_id(style_id),
+                },
+                "style",
+            )
+            self._insert_blob_fragment(style_id, style_ion)
 
-        style_id = self.create_fragment_id("s")
-        style_text = f"""{{
- font_size: {{value: 1.0e0, unit: rem}},
- line_height: {{value: 1.0e0, unit: lh}},
- style_name: kfx_id::"{style_id}"
-}}"""
-        self._insert_blob_fragment(style_id, style_text, "style")
+            struct_ion = _struct(
+                {
+                    "kfx_id": _kfx_id(struct_id),
+                    "style": _kfx_id(style_id),
+                    "type": _sym("image"),
+                    "resource_name": _kfx_id(res_id),
+                },
+                "structure",
+            )
+            self._insert_blob_fragment(struct_id, struct_ion)
+            self._insert_fragment_property(struct_id, "element_type", "structure")
+            self._insert_fragment_property(struct_id, "child", res_id)
 
-        struct_text = f"""{{
- kfx_id: kfx_id::"{struct_id}",
- style: kfx_id::"{style_id}",
- type: image,
- resource_name: kfx_id::"{res_id}"
-}}"""
-        self._insert_blob_fragment(struct_id, struct_text, "structure")
-        self._insert_fragment_property(struct_id, "element_type", "structure")
-        self._insert_fragment_property(struct_id, "child", res_id)
+            spm_ion = _struct(
+                {
+                    "section_name": _kfx_id(section_id),
+                    "contains": IonPyList.from_value(
+                        IonType.LIST,
+                        [
+                            IonPyList.from_value(
+                                IonType.LIST,
+                                [
+                                    IonPyInt.from_value(IonType.INT, 1),
+                                    _kfx_id(section_struct_id),
+                                ],
+                            ),
+                            IonPyList.from_value(
+                                IonType.LIST,
+                                [
+                                    IonPyInt.from_value(IonType.INT, 2),
+                                    _kfx_id(struct_id),
+                                ],
+                            ),
+                        ],
+                    ),
+                },
+                "section_position_id_map",
+            )
+            spm_id = f"{section_id}-spm"
+            self._insert_blob_fragment(spm_id, spm_ion)
+            self._insert_fragment_property(
+                spm_id, "element_type", "section_position_id_map"
+            )
+            self._insert_section_auxiliary_data(section_id)
 
-        # kfxlib 读入后键为 $174/$181；Ion 文本须用符号表字段名 section_name/contains（勿写 $174，会被当成非法本地 SID）。
-        spm_text = f"""{{
- section_name: kfx_id::"{section_id}",
- contains: [[1, kfx_id::"{section_struct_id}"], [2, kfx_id::"{struct_id}"]]
-}}"""
-        spm_id = f"{section_id}-spm"
-        self._insert_blob_fragment(spm_id, spm_text, "section_position_id_map")
-        self._insert_fragment_property(
-            spm_id, "element_type", "section_position_id_map"
-        )
-        self._insert_section_auxiliary_data(section_id)
-
-        # SPM 每项对应一个 pid 槽位；yj.section_pid_count_map 的 length 须为槽位数（len），
-        # 勿用“内容长度”之和，否则终止行 [length+1,0] 错位，map 会出现 len=0 块并与正文采集不一致。
-        spm_list: list[tuple[str, int]] = [
-            (section_struct_id, 0),
-            (struct_id, 1),
-        ]
-        return section_id, spm_list, res_id
+            spm_list: list[tuple[str, int]] = [
+                (section_struct_id, 0),
+                (struct_id, 1),
+            ]
+            return section_id, spm_list, res_id
+        finally:
+            decoded_im.close()
 
     def _create_document_data(
         self,
@@ -1686,98 +1851,91 @@ __SPREAD_FEATURE__
         layout_view: Literal["fixed", "virtual"] = "fixed",
         authoring_root_id: str | None = None,
     ) -> None:
-        section_ion_str = ",".join(f'kfx_id::"{s}"' for s in section_ids)
-        dir_ion = "rtl" if page_progression == "rtl" else "ltr"
+        sections_list = IonPyList.from_value(
+            IonType.LIST, [_kfx_id(s) for s in section_ids]
+        )
+        dir_sym = _sym("rtl" if page_progression == "rtl" else "ltr")
+        reading_orders = IonPyList.from_value(
+            IonType.LIST,
+            [
+                _struct(
+                    {
+                        "reading_order_name": _sym("default"),
+                        "sections": sections_list,
+                    }
+                )
+            ],
+        )
         if layout_view == "virtual":
             if not authoring_root_id:
-                raise ValueError("virtual layout 需要 authoring_root_id")
-            max_id = self.fragment_id
-            document_data_ion = f"""{{
- direction: {dir_ion},
- writing_mode: horizontal_tb,
- column_count: auto,
- selection: enabled,
- spacing_percent_base: width,
- font_size: 16.0e0,
- max_id: {max_id},
- pan_zoom: enabled,
- auxiliary_data: {{
-  'yj.authoring': kfx_id::"{authoring_root_id}"
- }},
- reading_orders: [
- {{
- reading_order_name: default,
- sections: [{section_ion_str}]
- }}
- ]
-}}"""
+                raise ValueError("virtual layout requires authoring_root_id")
+            document_data_ion = _struct(
+                {
+                    "direction": dir_sym,
+                    "writing_mode": _sym("horizontal_tb"),
+                    "column_count": _sym("auto"),
+                    "selection": _sym("enabled"),
+                    "spacing_percent_base": _sym("width"),
+                    "font_size": IonPyFloat.from_value(IonType.FLOAT, 16.0),
+                    "max_id": IonPyInt.from_value(IonType.INT, self.fragment_id),
+                    "pan_zoom": _sym("enabled"),
+                    "auxiliary_data": _struct(
+                        {"yj.authoring": _kfx_id(authoring_root_id)}
+                    ),
+                    "reading_orders": reading_orders,
+                },
+                "document_data",
+            )
         else:
-            document_data_ion = f"""{{
- direction: {dir_ion},
- writing_mode: horizontal_tb,
- column_count: auto,
- selection: enabled,
- spacing_percent_base: width,
- reading_orders: [
- {{
- reading_order_name: default,
- sections: [{section_ion_str}]
- }}
- ]
-}}"""
-        self._insert_blob_fragment("document_data", document_data_ion, "document_data")
+            document_data_ion = _struct(
+                {
+                    "direction": dir_sym,
+                    "writing_mode": _sym("horizontal_tb"),
+                    "column_count": _sym("auto"),
+                    "selection": _sym("enabled"),
+                    "spacing_percent_base": _sym("width"),
+                    "reading_orders": reading_orders,
+                },
+                "document_data",
+            )
+        self._insert_blob_fragment("document_data", document_data_ion)
         self._insert_fragment_property("document_data", "element_type", "document_data")
-        # 顶层 $258：与 document_data 同阅读顺序，并供 get_metadata_value 回退。
-        reading_orders_block = f"""reading_orders: [
- {{
- reading_order_name: default,
- sections: [{section_ion_str}]
- }}
-]"""
-        meta_parts: list[str] = [reading_orders_block]
+
+        meta_fields: dict[str, Any] = {"reading_orders": reading_orders}
         m = self.epub_metadata
         if (m.title or "").strip():
-            meta_parts.append(
-                f"title: {json.dumps(m.title.strip(), ensure_ascii=False)}"
-            )
+            meta_fields["title"] = m.title.strip()
         if (m.author or "").strip():
-            meta_parts.append(
-                f"author: {json.dumps(m.author.strip(), ensure_ascii=False)}"
-            )
+            meta_fields["author"] = m.author.strip()
         if (m.publisher or "").strip():
-            meta_parts.append(
-                f"publisher: {json.dumps(m.publisher.strip(), ensure_ascii=False)}"
-            )
+            meta_fields["publisher"] = m.publisher.strip()
         if (m.language or "").strip():
-            meta_parts.append(
-                f"language: {json.dumps(m.language.strip(), ensure_ascii=False)}"
-            )
+            meta_fields["language"] = m.language.strip()
         if (m.description or "").strip():
-            meta_parts.append(
-                f"description: {json.dumps(m.description.strip(), ensure_ascii=False)}"
-            )
+            meta_fields["description"] = m.description.strip()
         if cover_res_id:
-            meta_parts.append(f'cover_image: kfx_id::"{cover_res_id}"')
-        metadata_ion = "{\n " + ",\n ".join(meta_parts) + "\n}"
-        self._insert_blob_fragment("metadata", metadata_ion, "metadata")
+            meta_fields["cover_image"] = _kfx_id(cover_res_id)
+
+        self._insert_blob_fragment("metadata", _struct(meta_fields, "metadata"))
         self._insert_fragment_property("metadata", "element_type", "metadata")
 
     def _create_section_pid_count_map(
         self, structure_ids: dict[str, list[tuple[str, int]]]
     ) -> None:
-        section_lens = {sid: len(spml) for sid, spml in structure_ids.items()}
-        # 与 SPM 相同：用 section_name / length / contains，序列化后与 kfxlib 期望的 $174/$144/$181 一致。
-        parts: list[str] = []
-        for section_id, section_len in section_lens.items():
-            parts.append(
-                f'{{section_name: kfx_id::"{section_id}", length: {int(section_len)}}}'
-            )
-        map_ion_text = "{\n contains: [\n  " + ",\n  ".join(parts) + "\n ]\n}"
-        self._insert_blob_fragment(
-            "yj.section_pid_count_map",
-            map_ion_text,
-            "yj.section_pid_count_map",
+        contains = IonPyList.from_value(
+            IonType.LIST,
+            [
+                _struct(
+                    {
+                        "section_name": _kfx_id(section_id),
+                        "length": IonPyInt.from_value(IonType.INT, len(spml)),
+                    }
+                )
+                for section_id, spml in structure_ids.items()
+            ],
         )
+        map_ion = _struct({"contains": contains}, "yj.section_pid_count_map")
+        self._insert_blob_fragment("yj.section_pid_count_map", map_ion)
         self._insert_fragment_property(
             "yj.section_pid_count_map",
             "element_type",
