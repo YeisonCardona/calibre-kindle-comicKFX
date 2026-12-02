@@ -80,9 +80,16 @@ class GenerateComicKFXDialog(QDialog):
         return "EBOOK"
 
     def deselect_all_features(self):
-        self.ui.radioButton_autocrop_original.setChecked(False)
-        self.ui.radioButton_autocrop_device.setChecked(False)
+        radio_buttons = [
+            self.ui.radioButton_autocrop_original,
+            self.ui.radioButton_autocrop_device,
+        ]
 
+        for rb in radio_buttons:
+            prev_exclusive = rb.autoExclusive()
+            rb.setAutoExclusive(False)
+            rb.setChecked(False)
+            rb.setAutoExclusive(prev_exclusive)
 
 class ComicKfxWorker(QThread):
     progress_updated = pyqtSignal(str)
