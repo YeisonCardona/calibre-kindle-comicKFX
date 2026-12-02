@@ -14,7 +14,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Literal, Optional, Any
 
 from amazon.ion import simpleion
 from amazon.ion.core import IonType
@@ -329,15 +329,12 @@ def _autocrop_bytes(
     padding: int = 4,
     min_gap: int = 6,
     min_activity: float = 0.002,
-    target_ratio: float | Literal["original"] = "original",
+    crop_mode: Literal["keep_ratio", "full"] = "keep_ratio",
 ) -> bytes:
     """Autocrop raw image bytes while preserving aspect ratio and filtering page numbers."""
-    with Image.open(io.BytesIO(raw)) as src_img:
-        src_img.load()
-        orig_width, orig_height = src_img.size
 
-        if target_ratio == "original":
-            target_ratio = orig_width / orig_height
+    with Image.open(io.BytesIO(raw)) as src_img:
+        orig_width, orig_height = src_img.size
 
         gray = np.asarray(src_img.convert("L"), dtype=np.uint8)
         ink_mask = gray < ink_threshold
@@ -369,12 +366,17 @@ def _autocrop_bytes(
         else:
             left, right = 0, orig_width
 
-        crop_box = _fit_box_to_aspect_ratio(
-            box=(left, top, right, bottom),
-            target_ratio=target_ratio,
-            img_width=orig_width,
-            img_height=orig_height,
-        )
+        raw_box = (left, top, right, bottom)
+
+        if crop_mode == "keep_ratio":
+            crop_box = _fit_box_to_aspect_ratio(
+                box=raw_box,
+                target_ratio=orig_width / orig_height,
+                img_width=orig_width,
+                img_height=orig_height,
+            )
+        else:
+            crop_box = raw_box
 
         cropped = src_img.crop(crop_box)
         buffer = io.BytesIO()
@@ -388,40 +390,135 @@ def _autocrop_bytes(
         return buffer.getvalue()
 
 
+# def _read_raster_passthrough(
+#     path: Path,
+#     target: dict[str, Any] | None = None,
+#     auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
+# ) -> tuple[bytes, str, int, int]:
+#     """Lee JPEG/PNG y reduce su ancho máximo conservando la proporción."""
+#     raw = path.read_bytes()
+#     fmt = _sniff_jpeg_png_format(raw, path.suffix)
+#
+#     if fmt is None:
+#         raise ValueError(f"内页仅支持 JPEG/PNG: {path}")
+#
+#     if auto_crop_comic_page:
+#         raw = _autocrop_bytes(
+#             raw=raw,
+#             fmt=fmt,
+#             crop_mode=auto_crop_comic_page,
+#         )
+#
+#     with Image.open(io.BytesIO(raw)) as im:
+#         im.load()
+#         w, h = im.size
+#
+#         if max_width and w > max_width:
+#             new_height = round(h * max_width / w)
+#             im = im.resize((max_width, new_height), Image.Resampling.LANCZOS)
+#
+#             output = io.BytesIO()
+#
+#             if fmt.lower() in ("jpg", "jpeg"):
+#                 if im.mode not in ("RGB", "L"):
+#                     im = im.convert("RGB")
+#                 im.save(output, format="JPEG", quality=90, optimize=True)
+#             else:
+#                 im.save(output, format="PNG", optimize=True)
+#
+#             raw = output.getvalue()
+#             w, h = im.size
+#
+#     return raw, fmt, w, h
+
+
+def _fit_size_to_target(
+    width: int,
+    height: int,
+    target: dict[str, Any],
+) -> tuple[int, int]:
+    """Compute final dimensions bounded by target screen resolution."""
+    target_w = int(target["width"])
+    target_h = int(target["height"])
+
+    scale = 1.0
+    if width > target_w:
+        scale = min(scale, target_w / width)
+    if height > target_h:
+        scale = min(scale, target_h / height)
+
+    if scale >= 1.0:
+        return width, height
+
+    new_w = max(1, round(width * scale))
+    new_h = max(1, round(height * scale))
+    return new_w, new_h
+
+
+def _encode_image_bytes(im: Image.Image, fmt: str) -> bytes:
+    """Serialize a PIL image back to JPEG or PNG bytes."""
+    output = io.BytesIO()
+    normalized_fmt = fmt.lower()
+
+    if normalized_fmt in ("jpg", "jpeg"):
+        if im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        im.save(output, format="JPEG", quality=90, optimize=True)
+    else:
+        im.save(output, format="PNG", optimize=True)
+
+    return output.getvalue()
+
+
 def _read_raster_passthrough(
     path: Path,
-    max_width: int | None = None,
-    auto_crop_comic_page: float | Literal[False, "original"] = False,
+    auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
+    target: dict[str, Any] | None = None,
 ) -> tuple[bytes, str, int, int]:
-    """Lee JPEG/PNG y reduce su ancho máximo conservando la proporción."""
+    """Read JPEG/PNG, optionally autocrop, and fit dimensions to target screen."""
+    target_w = int(target["width"])
+    target_h = int(target["height"])
+
     raw = path.read_bytes()
     fmt = _sniff_jpeg_png_format(raw, path.suffix)
 
     if fmt is None:
-        raise ValueError(f"内页仅支持 JPEG/PNG: {path}")
+        raise ValueError(f"Only JPEG/PNG pages are supported: {path}")
 
     if auto_crop_comic_page:
-        raw = _autocrop_bytes(raw=raw, fmt=fmt, target_ratio=auto_crop_comic_page)
+        raw = _autocrop_bytes(
+            raw=raw,
+            fmt=fmt,
+            crop_mode=auto_crop_comic_page,
+        )
 
     with Image.open(io.BytesIO(raw)) as im:
         im.load()
         w, h = im.size
+        new_w, new_h = _fit_size_to_target(
+            width=w,
+            height=h,
+            target=target,
+        )
 
-        if max_width and w > max_width:
-            new_height = round(h * max_width / w)
-            im = im.resize((max_width, new_height), Image.Resampling.LANCZOS)
+        scaled = (
+            im.resize((new_w, new_h), Image.Resampling.LANCZOS)
+            if (new_w, new_h) != (w, h)
+            else im
+        )
 
-            output = io.BytesIO()
+        canvas_mode = "L" if scaled.mode == "L" else "RGB"
+        bg_color = 255 if canvas_mode == "L" else (255, 255, 255)
+        if scaled.mode != canvas_mode:
+            scaled = scaled.convert(canvas_mode)
 
-            if fmt.lower() in ("jpg", "jpeg"):
-                if im.mode not in ("RGB", "L"):
-                    im = im.convert("RGB")
-                im.save(output, format="JPEG", quality=90, optimize=True)
-            else:
-                im.save(output, format="PNG", optimize=True)
+        canvas = Image.new(canvas_mode, (target_w, target_h), color=bg_color)
+        offset_x = (target_w - new_w) // 2
+        offset_y = (target_h - new_h) // 2
+        canvas.paste(scaled, (offset_x, offset_y))
 
-            raw = output.getvalue()
-            w, h = im.size
+        raw = _encode_image_bytes(canvas, fmt)
+        w, h = canvas.size
 
     return raw, fmt, w, h
 
@@ -500,12 +597,12 @@ def _load_page_raster_for_kdf(
     rotate_landscape_90: bool,
     erase_colorsoft_rainbow: bool,
     rainbow_use_gpu: bool = False,
-    max_width: int | None = None,
-    auto_crop_comic_page: float | Literal[False, "original"] = False,
+    target: dict[str, Any] | None = None,
+    auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
 ) -> tuple[bytes, str, int, int]:
     image_bytes, ion_fmt, im_width, im_height = _read_raster_passthrough(
         image_path,
-        max_width=max_width,
+        target=target,
         auto_crop_comic_page=auto_crop_comic_page,
     )
     if ion_fmt == "png":
@@ -575,8 +672,8 @@ class ImageKdfWriter:
         page_progression: Literal["ltr", "rtl"] = "ltr",
         layout_view: Literal["fixed", "virtual"] = "fixed",
         virtual_panel_axis: Literal["vertical", "horizontal"] = "vertical",
-        max_width: int | None = None,
-        auto_crop_comic_page: float | Literal[False, "original"] = False,
+        target: dict[str, Any] | None = None,
+        auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
     ) -> None:
         self.res_dir = db_path.parent / "res"
         cover_idx = (
@@ -713,7 +810,7 @@ class ImageKdfWriter:
                                         else None
                                     ),
                                     rainbow_use_gpu=rainbow_use_gpu,
-                                    max_width=max_width,
+                                    target=target,
                                     auto_crop_comic_page=auto_crop_comic_page,
                                 )
                             )
@@ -731,7 +828,7 @@ class ImageKdfWriter:
                                         else None
                                     ),
                                     rainbow_use_gpu=rainbow_use_gpu,
-                                    max_width=max_width,
+                                    target=target,
                                     auto_crop_comic_page=auto_crop_comic_page,
                                 )
                             )
@@ -757,7 +854,7 @@ class ImageKdfWriter:
                                 virtual_panel_axis=virtual_panel_axis,
                                 preloaded_raster=pr,
                                 rainbow_use_gpu=rainbow_use_gpu,
-                                max_width=max_width,
+                                target=target,
                                 auto_crop_comic_page=auto_crop_comic_page,
                             )
                         )
@@ -769,7 +866,7 @@ class ImageKdfWriter:
                             erase_colorsoft_rainbow=erase_colorsoft_rainbow,
                             preloaded_raster=pr,
                             rainbow_use_gpu=rainbow_use_gpu,
-                            max_width=max_width,
+                            target=target,
                             auto_crop_comic_page=auto_crop_comic_page,
                         )
                     section_ids.append(section_id)
@@ -1084,7 +1181,7 @@ __SPREAD_FEATURE__
         erase_colorsoft_rainbow: bool,
         preloaded_rasters: list[tuple[bytes, str, int, int] | None] | None,
         rainbow_use_gpu: bool,
-        max_width: int | None,
+        target: dict[str, Any],
         auto_crop_comic_page: bool,
     ) -> tuple[str, list[tuple[str, int]], list[str], list[str]]:
         """Write two page images as one KDF ``page_spread`` reading section."""
@@ -1113,7 +1210,7 @@ __SPREAD_FEATURE__
                     rotate_landscape_90=rotate_landscape_90,
                     erase_colorsoft_rainbow=erase_colorsoft_rainbow,
                     rainbow_use_gpu=rainbow_use_gpu,
-                    max_width=max_width,
+                    target=target,
                     auto_crop_comic_page=auto_crop_comic_page,
                 )
             else:
@@ -1282,8 +1379,8 @@ __SPREAD_FEATURE__
         virtual_panel_axis: Literal["vertical", "horizontal"] = "vertical",
         preloaded_raster: tuple[bytes, str, int, int] | None = None,
         rainbow_use_gpu: bool = False,
-        max_width: int | None = None,
-        auto_crop_comic_page: float | Literal[False, "original"] = False,
+        target: dict[str, Any] | None = None,
+        auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
     ) -> tuple[str, list[tuple[str, int]], str, str]:
         """虚拟视图（对齐 Kindle Create）：页模板 ``virtual_panel: enabled``、SPM 三槽、中层 ``layout: vertical|horizontal``。"""
         assert self.res_dir is not None
@@ -1295,7 +1392,7 @@ __SPREAD_FEATURE__
                 rotate_landscape_90=rotate_landscape_90,
                 erase_colorsoft_rainbow=erase_colorsoft_rainbow,
                 rainbow_use_gpu=rainbow_use_gpu,
-                max_width=max_width,
+                target=target,
                 auto_crop_comic_page=auto_crop_comic_page,
             )
 
@@ -1462,8 +1559,8 @@ __SPREAD_FEATURE__
         erase_colorsoft_rainbow: bool = False,
         preloaded_raster: tuple[bytes, str, int, int] | None = None,
         rainbow_use_gpu: bool = False,
-        max_width: int | None = None,
-        auto_crop_comic_page: float | Literal[False, "original"] = False,
+        target: dict[str, Any] | None = None,
+        auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
     ) -> tuple[str, list[tuple[str, int]], str]:
         assert self.res_dir is not None
         if preloaded_raster is not None:
@@ -1474,7 +1571,7 @@ __SPREAD_FEATURE__
                 rotate_landscape_90=rotate_landscape_90,
                 erase_colorsoft_rainbow=erase_colorsoft_rainbow,
                 rainbow_use_gpu=rainbow_use_gpu,
-                max_width=max_width,
+                target=target,
                 auto_crop_comic_page=auto_crop_comic_page,
             )
 

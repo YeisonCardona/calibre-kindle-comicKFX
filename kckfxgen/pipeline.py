@@ -18,7 +18,7 @@ import secrets
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Any
 
 from .archive_comic import (
     COMIC_ARCHIVE_SUFFIXES,
@@ -201,8 +201,8 @@ def _images_to_kpf_zip(
     layout_view: Literal["fixed", "virtual"] = "fixed",
     virtual_panel_axis: Literal["vertical", "horizontal"] = "vertical",
     page_spread_previews: bool = False,
-    max_width: int | None = None,
-    auto_crop_comic_page: float | Literal[False, "original"] = False,
+    target: dict[str, Any] | None = None,
+    auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
 ) -> None:
     """在已存在的 ``tmp_path`` 工作目录内生成 KPF 目录树并打包为 ``dest``（.kpf ZIP）。
 
@@ -269,7 +269,7 @@ def _images_to_kpf_zip(
         virtual_panel_axis=virtual_panel_axis,
         spread_pair_starts=spread_pair_starts,
         cover_index=cover_index if page_spread_previews else None,
-        max_width=max_width,
+        target=target,
         auto_crop_comic_page=auto_crop_comic_page,
     )
     _write_kcb(
@@ -305,8 +305,8 @@ def epub_to_kpf(
     layout_view: Literal["fixed", "virtual"] = "fixed",
     virtual_panel_axis: Literal["vertical", "horizontal"] = "vertical",
     page_spread_previews: bool = False,
-    max_width: int | None = None,
-    auto_crop_comic_page: float | Literal[False, "original"] = False,
+    target: dict[str, Any] | None = None,
+    auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
     book_title: str | None = None,
     book_author: str | None = None,
     book_publisher: str | None = None,
@@ -369,7 +369,7 @@ def epub_to_kpf(
             layout_view=layout_view,
             virtual_panel_axis=virtual_panel_axis,
             page_spread_previews=page_spread_previews,
-            max_width=max_width,
+            target=target,
             auto_crop_comic_page=auto_crop_comic_page,
         )
 
@@ -391,8 +391,8 @@ def comic_archive_to_kpf(
     layout_view: Literal["fixed", "virtual"] = "fixed",
     virtual_panel_axis: Literal["vertical", "horizontal"] = "vertical",
     page_spread_previews: bool = False,
-    max_width: int | None = None,
-    auto_crop_comic_page: float | Literal[False, "original"] = False,
+    target: dict[str, Any] | None = None,
+    auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
     book_title: str | None = None,
     book_author: str | None = None,
     book_publisher: str | None = None,
@@ -454,7 +454,7 @@ def comic_archive_to_kpf(
             layout_view=layout_view,
             virtual_panel_axis=virtual_panel_axis,
             page_spread_previews=page_spread_previews,
-            max_width=max_width,
+            target=target,
             auto_crop_comic_page=auto_crop_comic_page,
         )
 
@@ -476,8 +476,8 @@ def convert_to_kfx(
     layout_view: Literal["fixed", "virtual"] = "fixed",
     virtual_panel_axis: Literal["vertical", "horizontal"] = "vertical",
     page_spread_previews: bool = False,
-    max_width: int | None = None,
-    auto_crop_comic_page: float | Literal[False, "original"] = False,
+    target: dict[str, Any] | None = None,
+    auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
     cde_content_type: Literal["PDOC", "EBOOK"] = "PDOC",
     keep_kpf: bool = False,
     book_title: str | None = None,
@@ -517,7 +517,7 @@ def convert_to_kfx(
                 layout_view=layout_view,
                 virtual_panel_axis=virtual_panel_axis,
                 page_spread_previews=page_spread_previews,
-                max_width=max_width,
+                target=target,
                 auto_crop_comic_page=auto_crop_comic_page,
                 book_title=book_title,
                 book_author=book_author,
@@ -537,7 +537,7 @@ def convert_to_kfx(
                 layout_view=layout_view,
                 virtual_panel_axis=virtual_panel_axis,
                 page_spread_previews=page_spread_previews,
-                max_width=max_width,
+                target=target,
                 auto_crop_comic_page=auto_crop_comic_page,
                 book_title=book_title,
                 book_author=book_author,
@@ -586,8 +586,8 @@ def convert_epub_to_kfx(
     layout_view: Literal["fixed", "virtual"] = "fixed",
     virtual_panel_axis: Literal["vertical", "horizontal"] = "vertical",
     page_spread_previews: bool = False,
-    max_width: int | None = None,
-    auto_crop_comic_page: float | Literal[False, "original"] = False,
+    target: dict[str, Any] | None = None,
+    auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
     cde_content_type: Literal["PDOC", "EBOOK"] = "PDOC",
     keep_kpf: bool = False,
     book_title: str | None = None,
@@ -608,7 +608,7 @@ def convert_epub_to_kfx(
         layout_view=layout_view,
         virtual_panel_axis=virtual_panel_axis,
         page_spread_previews=page_spread_previews,
-        max_width=max_width,
+        target=target,
         auto_crop_comic_page=auto_crop_comic_page,
         cde_content_type=cde_content_type,
         keep_kpf=keep_kpf,

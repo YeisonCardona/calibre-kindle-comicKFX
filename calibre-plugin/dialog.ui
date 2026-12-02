@@ -144,12 +144,28 @@
          </widget>
         </item>
         <item>
+         <spacer name="horizontalSpacer_3">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+          <property name="sizeType">
+           <enum>QSizePolicy::Fixed</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>10</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+        <item>
          <widget class="QLabel" name="label_3">
           <property name="enabled">
            <bool>false</bool>
           </property>
           <property name="text">
-           <string>Height</string>
+           <string>Height:</string>
           </property>
          </widget>
         </item>
@@ -169,6 +185,48 @@
           </property>
           <property name="value">
            <number>1680</number>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="horizontalSpacer_4">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+          <property name="sizeType">
+           <enum>QSizePolicy::Fixed</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>10</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+        <item>
+         <widget class="QLabel" name="label_5">
+          <property name="enabled">
+           <bool>false</bool>
+          </property>
+          <property name="text">
+           <string>DPI:</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QSpinBox" name="spinBox_custom_dpi">
+          <property name="enabled">
+           <bool>false</bool>
+          </property>
+          <property name="minimum">
+           <number>100</number>
+          </property>
+          <property name="maximum">
+           <number>900</number>
+          </property>
+          <property name="value">
+           <number>300</number>
           </property>
          </widget>
         </item>
@@ -255,6 +313,26 @@
       <string>Experimental:</string>
      </property>
      <layout class="QGridLayout" name="gridLayout_4">
+      <item row="1" column="0">
+       <widget class="QWidget" name="widget" native="true">
+        <layout class="QGridLayout" name="gridLayout_5">
+         <item row="0" column="0">
+          <widget class="QRadioButton" name="radioButton_autocrop_original">
+           <property name="text">
+            <string>Trim whitespace (keep page proportions)</string>
+           </property>
+          </widget>
+         </item>
+         <item row="1" column="0">
+          <widget class="QRadioButton" name="radioButton_autocrop_device">
+           <property name="text">
+            <string>Trim whitespace (fill target screen proportions)</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </widget>
+      </item>
       <item row="0" column="0">
        <widget class="QLabel" name="label_2">
         <property name="font">
@@ -273,25 +351,29 @@
         </property>
        </widget>
       </item>
-      <item row="1" column="0">
-       <widget class="QWidget" name="widget" native="true">
-        <layout class="QGridLayout" name="gridLayout_6">
-         <item row="0" column="0">
-          <widget class="QRadioButton" name="radioButton_autocrop_original">
-           <property name="text">
-            <string>Trim whitespace (keep page proportions)</string>
-           </property>
-          </widget>
-         </item>
-         <item row="1" column="0">
-          <widget class="QRadioButton" name="radioButton_autocrop_device">
-           <property name="text">
-            <string>Trim whitespace (fill target screen proportions)</string>
-           </property>
-          </widget>
-         </item>
-        </layout>
-       </widget>
+      <item row="2" column="0">
+       <layout class="QHBoxLayout" name="horizontalLayout_3">
+        <item>
+         <spacer name="horizontalSpacer_5">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>40</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+        <item>
+         <widget class="QPushButton" name="pushButton_deselect_all">
+          <property name="text">
+           <string>Deselect all</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
       </item>
      </layout>
     </widget>
@@ -346,12 +428,12 @@
    <slot>setEnabled(bool)</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>97</x>
-     <y>513</y>
+     <x>98</x>
+     <y>506</y>
     </hint>
     <hint type="destinationlabel">
-     <x>288</x>
-     <y>514</y>
+     <x>268</x>
+     <y>507</y>
     </hint>
    </hints>
   </connection>
@@ -362,12 +444,12 @@
    <slot>setEnabled(bool)</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>66</x>
-     <y>502</y>
+     <x>93</x>
+     <y>506</y>
     </hint>
     <hint type="destinationlabel">
-     <x>372</x>
-     <y>505</y>
+     <x>432</x>
+     <y>507</y>
     </hint>
    </hints>
   </connection>
@@ -378,11 +460,11 @@
    <slot>setEnabled(bool)</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>72</x>
-     <y>508</y>
+     <x>98</x>
+     <y>506</y>
     </hint>
     <hint type="destinationlabel">
-     <x>324</x>
+     <x>342</x>
      <y>507</y>
     </hint>
    </hints>
@@ -394,12 +476,44 @@
    <slot>setEnabled(bool)</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>64</x>
-     <y>503</y>
+     <x>91</x>
+     <y>506</y>
     </hint>
     <hint type="destinationlabel">
      <x>178</x>
-     <y>504</y>
+     <y>507</y>
+    </hint>
+   </hints>
+  </connection>
+  <connection>
+   <sender>radioButton_custom</sender>
+   <signal>toggled(bool)</signal>
+   <receiver>label_5</receiver>
+   <slot>setEnabled(bool)</slot>
+   <hints>
+    <hint type="sourcelabel">
+     <x>84</x>
+     <y>506</y>
+    </hint>
+    <hint type="destinationlabel">
+     <x>487</x>
+     <y>507</y>
+    </hint>
+   </hints>
+  </connection>
+  <connection>
+   <sender>radioButton_custom</sender>
+   <signal>toggled(bool)</signal>
+   <receiver>spinBox_custom_dpi</receiver>
+   <slot>setEnabled(bool)</slot>
+   <hints>
+    <hint type="sourcelabel">
+     <x>97</x>
+     <y>506</y>
+    </hint>
+    <hint type="destinationlabel">
+     <x>551</x>
+     <y>507</y>
     </hint>
    </hints>
   </connection>

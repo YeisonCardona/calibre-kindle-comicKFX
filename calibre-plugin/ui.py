@@ -39,41 +39,33 @@ class GenerateComicKFXDialog(QDialog):
         self.ui.setupUi(self)
         self.set_files(files)
 
+        self.ui.pushButton_deselect_all.clicked.connect(self.deselect_all_features)
+
     def set_files(self, files):
         self.ui.listWidget.clear()
         self.ui.listWidget.addItems(files)
 
-    def max_width(self):
+    def target(self):
         if not self.ui.groupBox_resize.isChecked():
             return None
 
         if self.ui.radioButton_custom.isChecked():
-            return self.ui.spinBox_custom_width.value()
+            return {
+                "width": self.ui.spinBox_custom_width.value(),
+                "height": self.ui.spinBox_custom_height.value(),
+                "dpi": self.ui.spinBox_custom_dpi.value(),
+            }
 
-        for name, specs in DEVICES.items():
-            if getattr(self.ui, f"radioButton__{name}").isChecked():
-                return specs["width"]
-
+        for name, target in DEVICES.items():
+            if getattr(self.ui, f"radioButton_{name}").isChecked():
+                return target
         return None
 
     def auto_crop_comic_page(self):
         if self.ui.radioButton_autocrop_original.isChecked():
-            return "original"
-
+            return "keep_ratio"
         elif self.ui.radioButton_autocrop_device.isChecked():
-
-            if self.ui.radioButton_custom.isChecked():
-                return (
-                    self.ui.spinBox_custom_width.value()
-                    / self.ui.spinBox_custom_height.value()
-                )
-
-            for name, specs in DEVICES.items():
-                if getattr(self.ui, f"radioButton__{name}").isChecked():
-                    width, height = specs["aspect_ratio"]
-                    ratio = width / height
-                    return ratio
-
+            return "full"
         else:
             return False
 
@@ -86,6 +78,10 @@ class GenerateComicKFXDialog(QDialog):
         if self.ui.radioButton_pdoc.isChecked():
             return "PDOC"
         return "EBOOK"
+
+    def deselect_all_features(self):
+        self.ui.radioButton_autocrop_original.setChecked(False)
+        self.ui.radioButton_autocrop_device.setChecked(False)
 
 
 class ComicKfxWorker(QThread):
@@ -137,7 +133,7 @@ class ComicKfxWorker(QThread):
                 page_progression=self.options["page_progression"],
                 split_page_order=self.options["split_page_order"],
                 page_spread_previews=True,
-                max_width=self.options["max_width"],
+                target=self.options["target"],
                 auto_crop_comic_page=self.options["auto_crop_comic_page"],
                 cde_content_type=self.options["content_type"],
                 layout_view="virtual",
@@ -295,7 +291,7 @@ class GenerateComicKFX(InterfaceAction):
                     "right-left" if dialog.reading_order() == "RTL" else "left-right"
                 ),
                 "content_type": dialog.content_type(),
-                "max_width": dialog.max_width(),
+                "target": dialog.target(),
                 "auto_crop_comic_page": dialog.auto_crop_comic_page(),
             }
 
