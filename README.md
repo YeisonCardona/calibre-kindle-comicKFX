@@ -61,11 +61,6 @@ A configuration window will open, allowing you to select the reading direction:
 
 ## Experimental Features
 
-- **Trim whitespace (keep page proportions):** BLA VLA VLA
-- **Trim whitespace (fill target screen proportions)** BLA VLA VLA
-
-## Experimental Features
-
 > **Warning:** These features are experimental and may cause rendering glitches, clipped artwork, or unexpected framing
 > on certain pages.
 
