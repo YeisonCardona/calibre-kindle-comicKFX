@@ -40,6 +40,7 @@ class GenerateComicKFXDialog(QDialog):
         self.set_files(files)
 
         self.ui.pushButton_deselect_all.clicked.connect(self.deselect_all_features)
+        self.ui.groupBox_resize.toggled.connect(self.on_groupbox_resize_toggled)
 
     def set_files(self, files):
         self.ui.listWidget.clear()
@@ -90,6 +91,18 @@ class GenerateComicKFXDialog(QDialog):
             rb.setAutoExclusive(False)
             rb.setChecked(False)
             rb.setAutoExclusive(prev_exclusive)
+
+    def on_groupbox_resize_toggled(self, checked: bool) -> None:
+        rb = self.ui.radioButton_autocrop_device
+        if not checked:
+            prev_exclusive = rb.autoExclusive()
+            rb.setAutoExclusive(False)
+            rb.setChecked(False)
+            rb.setAutoExclusive(prev_exclusive)
+            rb.setEnabled(False)
+        else:
+            rb.setEnabled(True)
+
 
 class ComicKfxWorker(QThread):
     progress_updated = pyqtSignal(str)

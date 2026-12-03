@@ -429,11 +429,11 @@
    <hints>
     <hint type="sourcelabel">
      <x>98</x>
-     <y>506</y>
+     <y>471</y>
     </hint>
     <hint type="destinationlabel">
      <x>268</x>
-     <y>507</y>
+     <y>472</y>
     </hint>
    </hints>
   </connection>
@@ -444,12 +444,12 @@
    <slot>setEnabled(bool)</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>93</x>
-     <y>506</y>
+     <x>98</x>
+     <y>471</y>
     </hint>
     <hint type="destinationlabel">
      <x>432</x>
-     <y>507</y>
+     <y>472</y>
     </hint>
    </hints>
   </connection>
@@ -461,11 +461,11 @@
    <hints>
     <hint type="sourcelabel">
      <x>98</x>
-     <y>506</y>
+     <y>471</y>
     </hint>
     <hint type="destinationlabel">
      <x>342</x>
-     <y>507</y>
+     <y>472</y>
     </hint>
    </hints>
   </connection>
@@ -476,12 +476,12 @@
    <slot>setEnabled(bool)</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>91</x>
-     <y>506</y>
+     <x>98</x>
+     <y>471</y>
     </hint>
     <hint type="destinationlabel">
      <x>178</x>
-     <y>507</y>
+     <y>472</y>
     </hint>
    </hints>
   </connection>
@@ -492,12 +492,12 @@
    <slot>setEnabled(bool)</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>84</x>
-     <y>506</y>
+     <x>98</x>
+     <y>471</y>
     </hint>
     <hint type="destinationlabel">
      <x>487</x>
-     <y>507</y>
+     <y>472</y>
     </hint>
    </hints>
   </connection>
@@ -508,12 +508,12 @@
    <slot>setEnabled(bool)</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>97</x>
-     <y>506</y>
+     <x>98</x>
+     <y>471</y>
     </hint>
     <hint type="destinationlabel">
      <x>551</x>
-     <y>507</y>
+     <y>472</y>
     </hint>
    </hints>
   </connection>
