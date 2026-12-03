@@ -252,9 +252,9 @@ class GenerateComicKFX(InterfaceAction):
         return real_lib_path
 
     def genesis(self):
-        resources = self.load_resources(["images/comic.png"])
+        resources = self.load_resources(["images/icon.png"])
         pixmap = QPixmap()
-        loaded = pixmap.loadFromData(resources["images/comic.png"])
+        loaded = pixmap.loadFromData(resources["images/icon.png"])
 
         if loaded:
             icon = QIcon(pixmap)
