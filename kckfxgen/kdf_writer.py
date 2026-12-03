@@ -338,8 +338,9 @@ def _autocrop_bytes(
     raw: bytes,
     fmt: str,
     ink_threshold: int = 200,
-    padding: int = 8,
+    padding: int = 0,
     min_gap: int = 6,
+    min_activity: float = 0.002,
 ) -> bytes:
     """Autocrop raw image bytes while preserving aspect ratio and filtering page numbers."""
     with Image.open(io.BytesIO(raw)) as src_img:
@@ -352,7 +353,7 @@ def _autocrop_bytes(
 
         row_activity = ink_mask.mean(axis=1)
         row_spans = _find_active_spans(
-            row_activity, min_activity=0.005, min_gap=min_gap
+            row_activity, min_activity=min_activity, min_gap=min_gap
         )
         valid_row_spans = _filter_page_number_span(
             row_spans,
@@ -368,7 +369,7 @@ def _autocrop_bytes(
 
         col_activity = ink_mask[top:bottom, :].mean(axis=0)
         col_spans = _find_active_spans(
-            col_activity, min_activity=0.005, min_gap=min_gap
+            col_activity, min_activity=min_activity, min_gap=min_gap
         )
 
         if col_spans:
@@ -401,8 +402,9 @@ def _autocrop_image(
     *,
     crop_mode: Literal["keep_ratio", "full"] = "keep_ratio",
     ink_threshold: int = 200,
-    padding: int = 8,
+    padding: int = 0,
     min_gap: int = 6,
+    min_activity: float = 0.002,
 ) -> Image.Image:
     """Apply legacy autocrop rules in memory, without encoding an intermediate image."""
     orig_width, orig_height = src_img.size
@@ -412,7 +414,9 @@ def _autocrop_image(
     gray = np.asarray(src_img.convert("L"), dtype=np.uint8)
     ink_mask = gray < ink_threshold
     row_activity = ink_mask.mean(axis=1)
-    row_spans = _find_active_spans(row_activity, min_activity=0.005, min_gap=min_gap)
+    row_spans = _find_active_spans(
+        row_activity, min_activity=min_activity, min_gap=min_gap
+    )
     valid_row_spans = _filter_page_number_span(
         row_spans, row_activity=row_activity, total_height=orig_height
     )
@@ -424,7 +428,9 @@ def _autocrop_image(
         top, bottom = 0, orig_height
 
     col_activity = ink_mask[top:bottom, :].mean(axis=0)
-    col_spans = _find_active_spans(col_activity, min_activity=0.005, min_gap=min_gap)
+    col_spans = _find_active_spans(
+        col_activity, min_activity=min_activity, min_gap=min_gap
+    )
     if col_spans:
         left = max(0, col_spans[0][0] - padding)
         right = min(orig_width, col_spans[-1][1] + 1 + padding)
