@@ -454,43 +454,45 @@ def _read_raster_passthrough(
     path: Path,
     auto_crop_comic_page: Literal[
         False, "keep_ratio", "full"
-    ] = False,  # New API argument; old crop path remains in use.
-    target: dict[str, Any] | None = None,  # New API argument replacing max_width.
-    margin: int = 0,  # New API argument; kept for call compatibility.
+    ] = False,
+    target: dict[str, Any] | None = None,
+    margin: int = 0,
 ) -> tuple[bytes, str, int, int]:
-    """Lee JPEG/PNG y reduce su ancho máximo conservando la proporción."""
     raw = path.read_bytes()
     fmt = _sniff_jpeg_png_format(raw, path.suffix)
-
     if fmt is None:
-        raise ValueError(f"内页仅支持 JPEG/PNG: {path}")
+        raise ValueError(f"Only JPEG/PNG pages are supported: {path}")
 
+    with Image.open(io.BytesIO(raw)) as source:
+        source.load()
+        im = source.copy()
+
+    changed = False
     if auto_crop_comic_page:
-        raw = _autocrop_bytes(raw=raw, fmt=fmt)
+        im = _autocrop_image(im, crop_mode=auto_crop_comic_page)
+        changed = True
 
-    with Image.open(io.BytesIO(raw)) as im:
-        im.load()
-        w, h = im.size
-        max_width = int(target["width"]) - (margin * 2) if target else None
+    if target:
+        available_width = int(target["width"]) - (margin * 2)
+        available_height = int(target["height"]) - (margin * 2)
+        if available_width <= 0 or available_height <= 0:
+            raise ValueError("Target dimensions must exceed the requested margins.")
+        scale = min(available_width / im.width, available_height / im.height)
+        if scale != 1.0:
+            size = (max(1, round(im.width * scale)), max(1, round(im.height * scale)))
+            im = im.resize(size, Image.Resampling.LANCZOS)
+            changed = True
 
-        if max_width and w > max_width:
-            new_height = round(h * max_width / w)
-            im = im.resize((max_width, new_height), Image.Resampling.LANCZOS)
+    if changed:
+        output = io.BytesIO()
+        if fmt.lower() in ("jpg", "jpeg"):
+            im = _rgb_for_jpeg(im)
+            im.save(output, format="JPEG", quality=90, optimize=False)
+        else:
+            im.save(output, format="PNG", compress_level=PNG_REENCODE_COMPRESS_LEVEL)
+        raw = output.getvalue()
 
-            output = io.BytesIO()
-
-            if fmt.lower() in ("jpg", "jpeg"):
-                if im.mode not in ("RGB", "L"):
-                    im = im.convert("RGB")
-                im.save(output, format="JPEG", quality=90, optimize=True)
-            else:
-                im.save(output, format="PNG", optimize=True)
-
-            raw = output.getvalue()
-            w, h = im.size
-
-    return raw, fmt, w, h
-
+    return raw, fmt, im.width, im.height
 
 def _transpose_rotate_90_ccw(im: Image.Image) -> Image.Image:
     """逆时针 90°（宽图变竖图）；兼容 Pillow 9+ Transpose 与旧常量。"""
@@ -595,11 +597,10 @@ def _load_page_raster_for_kdf(
         if available_width <= 0 or available_height <= 0:
             raise ValueError("Target dimensions must exceed the requested margins.")
         scale = min(
-            1.0,
             available_width / working.width,
             available_height / working.height,
         )
-        if scale < 1.0:
+        if scale != 1.0:
             new_size = (
                 max(1, round(working.width * scale)),
                 max(1, round(working.height * scale)),
