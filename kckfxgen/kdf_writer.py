@@ -452,14 +452,14 @@ def _autocrop_image(
 
 def _read_raster_passthrough(
     path: Path,
-    auto_crop_comic_page: Literal[
-        False, "keep_ratio", "full"
-    ] = False,
+    auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
     target: dict[str, Any] | None = None,
-    margin: int = 0,
 ) -> tuple[bytes, str, int, int]:
     raw = path.read_bytes()
     fmt = _sniff_jpeg_png_format(raw, path.suffix)
+
+    margin = target["options"].get("margin", 0)
+
     if fmt is None:
         raise ValueError(f"Only JPEG/PNG pages are supported: {path}")
 
@@ -493,6 +493,7 @@ def _read_raster_passthrough(
         raw = output.getvalue()
 
     return raw, fmt, im.width, im.height
+
 
 def _transpose_rotate_90_ccw(im: Image.Image) -> Image.Image:
     """逆时针 90°（宽图变竖图）；兼容 Pillow 9+ Transpose 与旧常量。"""

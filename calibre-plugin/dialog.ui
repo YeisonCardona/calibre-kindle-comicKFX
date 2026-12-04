@@ -7,13 +7,13 @@
     <x>0</x>
     <y>0</y>
     <width>642</width>
-    <height>742</height>
+    <height>859</height>
    </rect>
   </property>
   <property name="windowTitle">
    <string>Generate Comic KFX</string>
   </property>
-  <layout class="QVBoxLayout" name="verticalLayout" stretch="0,1,0,0,0,0">
+  <layout class="QVBoxLayout" name="verticalLayout" stretch="0,1,0,0,0,0,0">
    <item>
     <widget class="QLabel" name="label">
      <property name="text">
@@ -308,12 +308,52 @@
     </widget>
    </item>
    <item>
+    <widget class="QGroupBox" name="groupBox_4">
+     <property name="title">
+      <string>Options</string>
+     </property>
+     <layout class="QGridLayout" name="gridLayout_6">
+      <item row="0" column="0">
+       <layout class="QHBoxLayout" name="horizontalLayout_4">
+        <item>
+         <widget class="QLabel" name="label_option_margin">
+          <property name="text">
+           <string>Margin:</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QSpinBox" name="spinBox_option_margin">
+          <property name="suffix">
+           <string> px</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="horizontalSpacer_6">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>40</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
     <widget class="QGroupBox" name="groupBox_3">
      <property name="title">
       <string>Experimental:</string>
      </property>
      <layout class="QGridLayout" name="gridLayout_4">
-      <item row="1" column="0">
+      <item row="2" column="0">
        <widget class="QWidget" name="widget" native="true">
         <layout class="QGridLayout" name="gridLayout_5">
          <item row="0" column="0">
@@ -333,7 +373,7 @@
         </layout>
        </widget>
       </item>
-      <item row="0" column="0">
+      <item row="1" column="0">
        <widget class="QLabel" name="label_2">
         <property name="font">
          <font>
@@ -351,7 +391,7 @@
         </property>
        </widget>
       </item>
-      <item row="2" column="0">
+      <item row="3" column="0">
        <layout class="QHBoxLayout" name="horizontalLayout_3">
         <item>
          <widget class="QPushButton" name="pushButton_deselect_all">
@@ -396,8 +436,8 @@
    <slot>accept()</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>306</x>
-     <y>737</y>
+     <x>312</x>
+     <y>854</y>
     </hint>
     <hint type="destinationlabel">
      <x>300</x>
@@ -412,8 +452,8 @@
    <slot>reject()</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>306</x>
-     <y>737</y>
+     <x>312</x>
+     <y>854</y>
     </hint>
     <hint type="destinationlabel">
      <x>300</x>
@@ -429,11 +469,11 @@
    <hints>
     <hint type="sourcelabel">
      <x>98</x>
-     <y>471</y>
+     <y>513</y>
     </hint>
     <hint type="destinationlabel">
      <x>268</x>
-     <y>472</y>
+     <y>514</y>
     </hint>
    </hints>
   </connection>
@@ -445,11 +485,11 @@
    <hints>
     <hint type="sourcelabel">
      <x>98</x>
-     <y>471</y>
+     <y>513</y>
     </hint>
     <hint type="destinationlabel">
      <x>432</x>
-     <y>472</y>
+     <y>514</y>
     </hint>
    </hints>
   </connection>
@@ -461,11 +501,11 @@
    <hints>
     <hint type="sourcelabel">
      <x>98</x>
-     <y>471</y>
+     <y>513</y>
     </hint>
     <hint type="destinationlabel">
      <x>342</x>
-     <y>472</y>
+     <y>514</y>
     </hint>
    </hints>
   </connection>
@@ -477,11 +517,11 @@
    <hints>
     <hint type="sourcelabel">
      <x>98</x>
-     <y>471</y>
+     <y>513</y>
     </hint>
     <hint type="destinationlabel">
      <x>178</x>
-     <y>472</y>
+     <y>514</y>
     </hint>
    </hints>
   </connection>
@@ -493,11 +533,11 @@
    <hints>
     <hint type="sourcelabel">
      <x>98</x>
-     <y>471</y>
+     <y>513</y>
     </hint>
     <hint type="destinationlabel">
      <x>487</x>
-     <y>472</y>
+     <y>514</y>
     </hint>
    </hints>
   </connection>
@@ -509,11 +549,11 @@
    <hints>
     <hint type="sourcelabel">
      <x>98</x>
-     <y>471</y>
+     <y>513</y>
     </hint>
     <hint type="destinationlabel">
      <x>551</x>
-     <y>472</y>
+     <y>514</y>
     </hint>
    </hints>
   </connection>

@@ -50,16 +50,19 @@ class GenerateComicKFXDialog(QDialog):
         if not self.ui.groupBox_resize.isChecked():
             return None
 
+        options = {"margin": self.ui.spinBox_margin.value()}
+
         if self.ui.radioButton_custom.isChecked():
             return {
                 "width": self.ui.spinBox_custom_width.value(),
                 "height": self.ui.spinBox_custom_height.value(),
                 "dpi": self.ui.spinBox_custom_dpi.value(),
+                "opt": options,
             }
 
         for name, target in DEVICES.items():
             if getattr(self.ui, f"radioButton_{name}").isChecked():
-                return target
+                return {"options": options, **target}
         return None
 
     def auto_crop_comic_page(self):
@@ -95,13 +98,26 @@ class GenerateComicKFXDialog(QDialog):
     def on_groupbox_resize_toggled(self, checked: bool) -> None:
         rb = self.ui.radioButton_autocrop_device
         if not checked:
+
+            # Experiemntal widgets
             prev_exclusive = rb.autoExclusive()
             rb.setAutoExclusive(False)
             rb.setChecked(False)
             rb.setAutoExclusive(prev_exclusive)
             rb.setEnabled(False)
+
+            # Options
+            self.ui.label_option_margin.setEnabled(False)
+            self.ui.spinBox_option_margin.setEnabled(False)
+
         else:
+
+            # Experiemntal widgets
             rb.setEnabled(True)
+
+            # Options
+            self.ui.label_option_margin.setEnabled(True)
+            self.ui.spinBox_option_margin.setEnabled(True)
 
 
 class ComicKfxWorker(QThread):
