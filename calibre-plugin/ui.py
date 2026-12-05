@@ -50,7 +50,7 @@ class GenerateComicKFXDialog(QDialog):
         if not self.ui.groupBox_resize.isChecked():
             return None
 
-        options = {"margin": self.ui.spinBox_margin.value()}
+        options = {"margin": self.ui.spinBox_option_margin.value()}
 
         if self.ui.radioButton_custom.isChecked():
             return {
