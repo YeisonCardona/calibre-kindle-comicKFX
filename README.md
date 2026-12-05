@@ -1,28 +1,37 @@
 # Calibre Kindle - ComicKFX
 
-A Calibre plugin for generating Kindle-optimized KFX files from CBZ comics.
+A Calibre plugin for creating Kindle-optimized KFX comics from CBZ archives, designed to deliver the native reading
+experience of commercially published Kindle comics.
 
-ComicKFX integrates comic-to-KFX conversion directly into Calibre, providing optimized layouts, double-page splitting,
-configurable reading direction, and native Kindle reading features.
+ComicKFX brings your personal comic collection to Kindle without compromising the reading experience. Its goal is
+simple: make your own comics feel just like comics purchased from the Amazon Kindle Store.
+
+By adapting comic pages to the screen characteristics of each Kindle device and taking advantage of the native Kindle
+reader, ComicKFX delivers sharp images, smooth navigation, responsive zoom, and seamless integration with your Kindle
+library.
 
 This project is based on [kckfxgen](https://github.com/Exhen/kckfxgen), with additional features and a dedicated Calibre
 plugin interface.
 
 ## Why KFX?
 
-KFX is one of the best formats for reading comics on Kindle devices because it integrates directly with the native
-Kindle reader.
+KFX provides access to the native Kindle reading environment, allowing personal comic collections to benefit from the
+same reading interface and device capabilities used by commercially published Kindle comics.
 
-Unlike standard image-based formats, KFX supports Kindle-specific features that provide a better reading experience and
-make full use of the device's screen.
+ComicKFX focuses not just on generating valid KFX files, but on delivering an optimized reading experience across
+different Kindle devices.
 
-Some of its key advantages include:
+Key features include:
 
-- **Full-screen reading:** Pages can use the entire screen without additional margins.
-- **Double-page spreads:** Wide comic pages can be automatically split into two sequential views.
+- **Device-specific optimization:** Comic pages are scaled according to the screen resolution, DPI, and aspect ratio of
+  the target Kindle.
+- **Sharp image rendering:** Preserve image quality while adapting pages to the device's display.
+- **Smooth navigation:** Fast page turns and responsive navigation, including fast page advancement.
+- **Responsive zoom:** Enjoy fluid zooming when inspecting comic artwork and details.
+- **Double-page spreads:** Automatically split wide comic pages into two sequential views.
 - **Landscape mode:** View complete double-page spreads in landscape orientation.
-- **Native Kindle features:** Take advantage of the reading features and interface provided by the native Kindle reader.
-- **Optimized reading experience:** Enjoy smooth navigation and seamless integration with the Kindle library.
+- **Native Kindle experience:** Read your comics using the original Kindle interface and its built-in reading features.
+- **Seamless library integration:** Keep your converted comics alongside your other Kindle books.
 
 ## Requirements
 
