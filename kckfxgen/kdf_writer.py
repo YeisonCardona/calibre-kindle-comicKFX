@@ -200,17 +200,6 @@ def _sniff_jpeg_png_format(raw: bytes, suffix: str) -> str | None:
     return None
 
 
-# def _read_raster_passthrough(path: Path) -> tuple[bytes, str, int, int]:
-#     """读取栅格原文件字节（不重编码），并解析宽高（仅解码元数据/必要扫描）。"""
-#     raw = path.read_bytes()
-#     fmt = _sniff_jpeg_png_format(raw, path.suffix)
-#     if fmt is None:
-#         raise ValueError(f"内页仅支持原样嵌入 JPEG/PNG，且须与文件内容一致: {path}")
-#     with Image.open(io.BytesIO(raw)) as im:
-#         w, h = im.size
-#     return raw, fmt, w, h
-
-
 def _find_active_spans(
     activity: np.ndarray, min_activity: float, min_gap: int
 ) -> list[tuple[int, int]]:
@@ -334,69 +323,6 @@ def _fit_box_to_aspect_ratio(
     return (x0, y0, x1, y1)
 
 
-# def _autocrop_bytes(
-#     raw: bytes,
-#     fmt: str,
-#     ink_threshold: int = 200,
-#     padding: int = 0,
-#     min_gap: int = 6,
-#     min_activity: float = 0.002,
-# ) -> bytes:
-#     """Autocrop raw image bytes while preserving aspect ratio and filtering page numbers."""
-#     with Image.open(io.BytesIO(raw)) as src_img:
-#         src_img.load()
-#         orig_width, orig_height = src_img.size
-#         target_ratio = orig_width / orig_height
-#
-#         gray = np.asarray(src_img.convert("L"), dtype=np.uint8)
-#         ink_mask = gray < ink_threshold
-#
-#         row_activity = ink_mask.mean(axis=1)
-#         row_spans = _find_active_spans(
-#             row_activity, min_activity=min_activity, min_gap=min_gap
-#         )
-#         valid_row_spans = _filter_page_number_span(
-#             row_spans,
-#             row_activity=row_activity,
-#             total_height=orig_height,
-#         )
-#
-#         if valid_row_spans:
-#             top = max(0, valid_row_spans[0][0] - padding)
-#             bottom = min(orig_height, valid_row_spans[-1][1] + 1 + padding)
-#         else:
-#             top, bottom = 0, orig_height
-#
-#         col_activity = ink_mask[top:bottom, :].mean(axis=0)
-#         col_spans = _find_active_spans(
-#             col_activity, min_activity=min_activity, min_gap=min_gap
-#         )
-#
-#         if col_spans:
-#             left = max(0, col_spans[0][0] - padding)
-#             right = min(orig_width, col_spans[-1][1] + 1 + padding)
-#         else:
-#             left, right = 0, orig_width
-#
-#         crop_box = _fit_box_to_aspect_ratio(
-#             box=(left, top, right, bottom),
-#             target_ratio=target_ratio,
-#             img_width=orig_width,
-#             img_height=orig_height,
-#         )
-#
-#         cropped = src_img.crop(crop_box)
-#         buffer = io.BytesIO()
-#         if fmt.lower() in ("jpg", "jpeg"):
-#             if cropped.mode not in ("RGB", "L"):
-#                 cropped = cropped.convert("RGB")
-#             cropped.save(buffer, format="JPEG", quality=95, optimize=True)
-#         else:
-#             cropped.save(buffer, format="PNG", optimize=True)
-#
-#         return buffer.getvalue()
-
-
 def _autocrop_image(
     src_img: Image.Image,
     *,
@@ -450,51 +376,6 @@ def _autocrop_image(
     return src_img.crop(crop_box)
 
 
-# def _read_raster_passthrough(
-#     path: Path,
-#     auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
-#     target: dict[str, Any] | None = None,
-# ) -> tuple[bytes, str, int, int]:
-#     raw = path.read_bytes()
-#     fmt = _sniff_jpeg_png_format(raw, path.suffix)
-#
-#     margin = target["options"].get("margin", 0)
-#
-#     if fmt is None:
-#         raise ValueError(f"Only JPEG/PNG pages are supported: {path}")
-#
-#     with Image.open(io.BytesIO(raw)) as source:
-#         source.load()
-#         im = source.copy()
-#
-#     changed = False
-#     if auto_crop_comic_page:
-#         im = _autocrop_image(im, crop_mode=auto_crop_comic_page)
-#         changed = True
-#
-#     if target:
-#         available_width = int(target["width"]) - (margin * 2)
-#         available_height = int(target["height"]) - (margin * 2)
-#         if available_width <= 0 or available_height <= 0:
-#             raise ValueError("Target dimensions must exceed the requested margins.")
-#         scale = min(available_width / im.width, available_height / im.height)
-#         if scale != 1.0:
-#             size = (max(1, round(im.width * scale)), max(1, round(im.height * scale)))
-#             im = im.resize(size, Image.Resampling.LANCZOS)
-#             changed = True
-#
-#     if changed:
-#         output = io.BytesIO()
-#         if fmt.lower() in ("jpg", "jpeg"):
-#             im = _rgb_for_jpeg(im)
-#             im.save(output, format="JPEG", quality=90, optimize=False)
-#         else:
-#             im.save(output, format="PNG", compress_level=PNG_REENCODE_COMPRESS_LEVEL)
-#         raw = output.getvalue()
-#
-#     return raw, fmt, im.width, im.height
-
-
 def _transpose_rotate_90_ccw(im: Image.Image) -> Image.Image:
     """逆时针 90°（宽图变竖图）；兼容 Pillow 9+ Transpose 与旧常量。"""
     trans = getattr(Image, "Transpose", None)
@@ -512,55 +393,6 @@ def _rgb_for_jpeg(im: Image.Image) -> Image.Image:
     if im.mode != "RGB":
         return im.convert("RGB")
     return im
-
-
-# def _png_bytes_to_jpeg_for_kdf(raw: bytes) -> bytes:
-#     """内页来源为 PNG 时转 JPEG 再写入 KDF/KFX，显著减小体积（透明区按白底压平）。"""
-#     with Image.open(io.BytesIO(raw)) as im:
-#         im.load()
-#         jkw = _jpeg_reencode_kwargs_from_source(im)
-#         buf = io.BytesIO()
-#         _rgb_for_jpeg(im).save(buf, format="JPEG", **jkw)
-#     return buf.getvalue()
-
-
-# def _encode_rotated_raster(raw: bytes, ion_fmt: str) -> tuple[bytes, int, int]:
-#     """解码后逆时针 90°，再按 ion_fmt（jpg/png）编码（旋转无法避免重编码）。"""
-#     with Image.open(io.BytesIO(raw)) as im:
-#         im.load()
-#         jpg_kw = _jpeg_reencode_kwargs_from_source(im) if ion_fmt == "jpg" else {}
-#         rotated = _transpose_rotate_90_ccw(im).copy()
-#     w, h = rotated.size
-#     buf = io.BytesIO()
-#     if ion_fmt == "jpg":
-#         _rgb_for_jpeg(rotated).save(buf, format="JPEG", **jpg_kw)
-#     else:
-#         rotated.save(buf, format="PNG", **_png_save_kwargs())
-#     return buf.getvalue(), w, h
-
-
-# def _apply_colorsoft_rainbow_erase_bytes(
-#     raw: bytes, ion_fmt: str, *, use_gpu: bool = False
-# ) -> tuple[bytes, int, int]:
-#     """对 JPEG/PNG 字节流做 Colorsoft 彩虹纹削弱（频域滤波），并重编码为同格式。"""
-#     from .rainbow_artifacts_eraser import erase_rainbow_artifacts
-#
-#     with Image.open(io.BytesIO(raw)) as im:
-#         im.load()
-#         jpg_kw = _jpeg_reencode_kwargs_from_source(im) if ion_fmt == "jpg" else {}
-#         is_color = im.mode in ("RGB", "RGBA")
-#         cleaned = erase_rainbow_artifacts(im, is_color, use_gpu=use_gpu)
-#         if ion_fmt == "png":
-#             cleaned = _png_for_reencode_after_rainbow(cleaned, im)
-#     w, h = cleaned.size
-#     buf = io.BytesIO()
-#     if ion_fmt == "jpg":
-#         _rgb_for_jpeg(cleaned).save(buf, format="JPEG", **jpg_kw)
-#     elif ion_fmt == "png":
-#         cleaned.save(buf, format="PNG", **_png_save_kwargs())
-#     else:
-#         raise ValueError(f"彩虹纹削弱仅支持 jpg/png 重编码，当前: {ion_fmt!r}")
-#     return buf.getvalue(), w, h
 
 
 def _load_page_raster_for_kdf(
