@@ -573,7 +573,6 @@ def _load_page_raster_for_kdf(
     auto_crop_comic_page: Literal[
         False, "keep_ratio", "full"
     ] = False,  # New API type/options.
-    margin: int = 0,  # New API argument forwarded to raster loading.
 ) -> tuple[bytes, str, int, int, Image.Image]:
     from .rainbow_artifacts_eraser import erase_rainbow_artifacts
 
@@ -581,6 +580,8 @@ def _load_page_raster_for_kdf(
     source_fmt = _sniff_jpeg_png_format(raw, image_path.suffix)
     if source_fmt is None:
         raise ValueError(f"内页仅支持 JPEG/PNG: {image_path}")
+
+    margin = target["options"].get("margin", 0)
 
     with Image.open(io.BytesIO(raw)) as source:
         source.load()
@@ -592,21 +593,59 @@ def _load_page_raster_for_kdf(
         working = _autocrop_image(working, crop_mode=auto_crop_comic_page)
         changed = True
 
+    # if target:
+    #     available_width = int(target["width"]) - (margin * 2)
+    #     available_height = int(target["height"]) - (margin * 2)
+    #     if available_width <= 0 or available_height <= 0:
+    #         raise ValueError("Target dimensions must exceed the requested margins.")
+    #     scale = min(
+    #         available_width / working.width,
+    #         available_height / working.height,
+    #     )
+    #     if scale != 1.0:
+    #         new_size = (
+    #             max(1, round(working.width * scale)),
+    #             max(1, round(working.height * scale)),
+    #         )
+    #         working = working.resize(new_size, Image.Resampling.LANCZOS)
+    #         changed = True
+
     if target:
-        available_width = int(target["width"]) - (margin * 2)
-        available_height = int(target["height"]) - (margin * 2)
+        target_width = int(target["width"])
+        target_height = int(target["height"])
+
+        available_width = target_width - (margin * 2)
+        available_height = target_height - (margin * 2)
+
         if available_width <= 0 or available_height <= 0:
             raise ValueError("Target dimensions must exceed the requested margins.")
+
         scale = min(
             available_width / working.width,
             available_height / working.height,
         )
+
         if scale != 1.0:
             new_size = (
                 max(1, round(working.width * scale)),
                 max(1, round(working.height * scale)),
             )
             working = working.resize(new_size, Image.Resampling.LANCZOS)
+            changed = True
+
+        # Add actual margin to the final image.
+        if margin > 0:
+            canvas = Image.new(
+                working.mode,
+                (target_width, target_height),
+                (255, 255, 255) if working.mode in ("RGB", "RGBA") else 255,
+            )
+
+            x = (target_width - working.width) // 2
+            y = (target_height - working.height) // 2
+
+            canvas.paste(working, (x, y))
+            working = canvas
             changed = True
 
     # Legacy KDF behavior converts source PNGs to JPEG; do it in memory with the other transforms.
