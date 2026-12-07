@@ -428,6 +428,11 @@ def _load_page_raster_for_kdf(
         source_jpeg_kwargs = _jpeg_reencode_kwargs_from_source(source)
         working = source.copy()
 
+    rgb_img = working.convert("RGB")
+    width, height = rgb_img.size
+    right_edge_line = rgb_img.crop((width - 1, 0, width, height))
+    most_common_rgb, count = Counter(right_edge_line.getdata()).most_common(1)[0]
+
     changed = False
     if auto_crop_comic_page:
         working = _autocrop_image(working, crop_mode=auto_crop_comic_page)
@@ -458,12 +463,6 @@ def _load_page_raster_for_kdf(
             changed = True
 
         # Always create the exact target canvas.
-
-        rgb_img = working.convert("RGB")
-        width, height = rgb_img.size
-        right_edge_line = rgb_img.crop((width - 1, 0, width, height))
-        most_common_rgb, count = Counter(right_edge_line.getdata()).most_common(1)[0]
-
         canvas = Image.new(
             "RGB",
             (target_width, target_height),
