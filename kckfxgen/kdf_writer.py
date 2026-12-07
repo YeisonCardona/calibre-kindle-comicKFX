@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Literal
+from collections import Counter
 
 from amazon.ion import simpleion
 from amazon.ion.core import IonType
@@ -337,8 +338,15 @@ def _autocrop_image(
     # Full trim removes the detected outer margins; keep_ratio retains legacy breathing room.
     if crop_mode == "full":
         padding = 0
+
+    ref = src_img.convert("RGB").getpixel((0, 0))
     gray = np.asarray(src_img.convert("L"), dtype=np.uint8)
-    ink_mask = gray < ink_threshold
+
+    if sum(ref) < 255:
+        ink_mask = gray > ink_threshold
+    else:
+        ink_mask = gray < ink_threshold
+
     row_activity = ink_mask.mean(axis=1)
     row_spans = _find_active_spans(
         row_activity, min_activity=min_activity, min_gap=min_gap
@@ -450,10 +458,16 @@ def _load_page_raster_for_kdf(
             changed = True
 
         # Always create the exact target canvas.
+
+        rgb_img = working.convert("RGB")
+        width, height = rgb_img.size
+        right_edge_line = rgb_img.crop((width - 1, 0, width, height))
+        most_common_rgb, count = Counter(right_edge_line.getdata()).most_common(1)[0]
+
         canvas = Image.new(
             "RGB",
             (target_width, target_height),
-            "white",
+            most_common_rgb,
         )
 
         x = (target_width - working.width) // 2
