@@ -1,7 +1,7 @@
 import importlib.util
 import sys
 
-sys.path.append("../../calibre-plugin")
+sys.path.append("../calibre-plugin")
 from devices import DEVICES
 
 
@@ -59,13 +59,13 @@ def load_module_as(mod_name: str, module_file: Path, parent_pkg: str = "_kckfxge
 
 
 device = DEVICES["paperwhite12"]
-options = {"margin": 8}
+options = {"margin": 0}
 device["options"] = options
 
-writer = load_module_as("kdf_writer", Path("../../kckfxgen/kdf_writer.py"))
+writer = load_module_as("kdf_writer", Path("../kckfxgen/kdf_writer.py"))
 
 
-input_path = Path("input")
+input_path = Path("input_comics")
 output_path = Path("output")
 
 if not output_path.exists():
@@ -80,9 +80,10 @@ for file_path in png_files:
         erase_colorsoft_rainbow=False,
         rainbow_use_gpu=False,
         target=device,
+        # auto_crop_comic_page="keep_ratio",
         auto_crop_comic_page="full",
     )
 
     output_image = output_path / file_path.name
-    image = replace_bg_color(image, new_color=(0, 255, 0), tolerance=5)
+    # image = replace_bg_color(image, new_color=(0, 255, 0), tolerance=5)
     image.save(output_image)
