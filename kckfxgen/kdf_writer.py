@@ -430,8 +430,15 @@ def _load_page_raster_for_kdf(
 
     rgb_img = working.convert("RGB")
     width, height = rgb_img.size
+    left_edge_line = rgb_img.crop((0, 0, 1, height))
     right_edge_line = rgb_img.crop((width - 1, 0, width, height))
-    most_common_rgb, count = Counter(right_edge_line.getdata()).most_common(1)[0]
+    most_common_rgb_right, count_r = Counter(right_edge_line.getdata()).most_common(1)[0]
+    most_common_rgb_left, count_l = Counter(left_edge_line.getdata()).most_common(1)[0]
+
+    if count_l > count_r:
+        most_common_rgb = most_common_rgb_left
+    else:
+        most_common_rgb = most_common_rgb_right
 
     changed = False
     if auto_crop_comic_page:
