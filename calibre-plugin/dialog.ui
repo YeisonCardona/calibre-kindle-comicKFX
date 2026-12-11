@@ -89,7 +89,28 @@
       <bool>true</bool>
      </property>
      <layout class="QGridLayout" name="gridLayout_3">
-      <item row="8" column="0">
+      <item row="0" column="0">
+       <widget class="QWidget" name="widget_devices" native="true">
+        <layout class="QGridLayout" name="gridLayout_8">
+         <property name="leftMargin">
+          <number>0</number>
+         </property>
+         <property name="topMargin">
+          <number>0</number>
+         </property>
+         <property name="rightMargin">
+          <number>0</number>
+         </property>
+         <property name="bottomMargin">
+          <number>0</number>
+         </property>
+         <item row="0" column="0">
+          <layout class="QGridLayout" name="gridLayout_widgets"/>
+         </item>
+        </layout>
+       </widget>
+      </item>
+      <item row="1" column="0">
        <layout class="QHBoxLayout" name="horizontalLayout">
         <item>
          <widget class="QRadioButton" name="radioButton_custom">
@@ -245,72 +266,13 @@
         </item>
        </layout>
       </item>
-      <item row="4" column="0">
-       <widget class="QRadioButton" name="radioButton_colorsoft">
-        <property name="text">
-         <string>Kindle Colorsoft (7&quot;) 1264x1680</string>
-        </property>
-       </widget>
-      </item>
-      <item row="7" column="0">
-       <widget class="QRadioButton" name="radioButton_aluminium">
-        <property name="text">
-         <string>Kindle Aluminum (6&quot;) 1072x1448</string>
-        </property>
-       </widget>
-      </item>
-      <item row="5" column="0">
-       <widget class="QRadioButton" name="radioButton_paperwhite11">
-        <property name="text">
-         <string>Kindle Paperwhite 11th gen (6.8&quot;) 1236x1648</string>
-        </property>
-       </widget>
-      </item>
-      <item row="0" column="0">
-       <widget class="QRadioButton" name="radioButton_scribe3">
-        <property name="text">
-         <string>Kindle Scribe 3rd gen (11&quot;) 1980x2640</string>
-        </property>
-       </widget>
-      </item>
-      <item row="6" column="0">
-       <widget class="QRadioButton" name="radioButton_kindle11">
-        <property name="text">
-         <string>Kindle 11th gen (6&quot;) 1072x1448</string>
-        </property>
-       </widget>
-      </item>
-      <item row="2" column="0">
-       <widget class="QRadioButton" name="radioButton_scribe_1">
-        <property name="text">
-         <string>Kindle Scribe 1st &amp; 2nd gen (10.2&quot;) 1860x2480</string>
-        </property>
-       </widget>
-      </item>
-      <item row="1" column="0">
-       <widget class="QRadioButton" name="radioButton_scribe_colorsoft">
-        <property name="text">
-         <string>Kindle Scribe Colorsoft (11&quot;) 1980x2640</string>
-        </property>
-       </widget>
-      </item>
-      <item row="3" column="0">
-       <widget class="QRadioButton" name="radioButton_paperwhite12">
-        <property name="text">
-         <string>Kindle Paperwhite 12th gen (7&quot;) 1264x1680</string>
-        </property>
-        <property name="checked">
-         <bool>true</bool>
-        </property>
-       </widget>
-      </item>
      </layout>
     </widget>
    </item>
    <item>
     <widget class="QGroupBox" name="groupBox_4">
      <property name="title">
-      <string>Options</string>
+      <string>Other settings</string>
      </property>
      <layout class="QGridLayout" name="gridLayout_6">
       <item row="0" column="0">

@@ -22,6 +22,7 @@ from qt.core import (
     QThread,
     QVBoxLayout,
     pyqtSignal,
+    QtWidgets,
 )
 
 from .dialog_ui import Ui_Dialog
@@ -40,6 +41,7 @@ class GenerateComicKFXDialog(QDialog):
         self.ui = Ui_Dialog()
         self.ui.setupUi(self)
         self.set_files(files)
+        self.set_devices(DEVICES)
 
         self.setWindowTitle(WINDOW_TITLE)
 
@@ -49,6 +51,24 @@ class GenerateComicKFXDialog(QDialog):
     def set_files(self, files):
         self.ui.listWidget.clear()
         self.ui.listWidget.addItems(files)
+
+    def set_devices(self, devices):
+        for i, (name, device) in enumerate(devices.items()):
+
+            setattr(
+                self.ui,
+                f"radioButton_{name}",
+                QtWidgets.QRadioButton(parent=self.ui.widget_devices),
+            )
+            getattr(self.ui, f"radioButton_{name}").setObjectName(f"radioButton_{name}")
+            getattr(self.ui, f"radioButton_{name}").setText(device["name"])
+
+            if device.get("checked", False):
+                getattr(self.ui, f"radioButton_{name}").setChecked(True)
+
+            self.ui.gridLayout_widgets.addWidget(
+                getattr(self.ui, f"radioButton_{name}"), i, 0, 1, 1
+            )
 
     def target(self):
         if not self.ui.groupBox_resize.isChecked():
@@ -369,7 +389,12 @@ class GenerateComicKFX(InterfaceAction):
             worker.deleteLater()
 
         if success:
-            info_dialog(self.gui, "Generate Comic KFX", message, show=True)
+            info_dialog(
+                self.gui,
+                WINDOW_TITLE,
+                message,
+                show=True,
+            )
             self.gui.library_view.model().reset()
         else:
             error_dialog(
