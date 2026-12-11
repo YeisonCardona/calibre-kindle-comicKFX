@@ -1,40 +1,73 @@
 DEVICES = {
     "scribe3": {
+        "name": 'Kindle Scribe 3rd gen (11") 1980x2640',
         "width": 1980,
         "height": 2640,
         "dpi": 300,
     },
     "scribe_colorsoft": {
+        "name": 'Kindle Scribe Colorsoft (11") 1980x2640',
         "width": 1980,
         "height": 2640,
         "dpi": 300,
     },
-    "scribe_1": {
+    "scribe2": {
+        "name": 'Kindle Scribe 1st  2nd gen (10.2") 1860x2480',
         "width": 1860,
         "height": 2480,
         "dpi": 300,
     },
-    "paperwhite12": {
+    "scribe1": {
+        "name": 'Kindle Scribe 1st  2nd gen (10.2") 1860x2480',
+        "width": 1860,
+        "height": 2480,
+        "dpi": 300,
+    },
+    "paperwhite13": {
+        "name": 'Kindle Paperwhite 13th gen (7") 1264x1680',
         "width": 1264,
         "height": 1680,
         "dpi": 300,
     },
+    "colorsoft2": {
+        "name": 'Kindle Colorsoft 2nd gen (7") 1264x1680',
+        "width": 1264,
+        "height": 1680,
+        "dpi": 300,
+    },
+    "paperwhite12": {
+        "name": 'Kindle Paperwhite 12th gen (7") 1264x1680',
+        "width": 1264,
+        "height": 1680,
+        "dpi": 300,
+        "checked": True,
+    },
     "colorsoft": {
+        "name": 'Kindle Colorsoft (7") 1264x1680',
         "width": 1264,
         "height": 1680,
         "dpi": 300,
     },
     "paperwhite11": {
+        "name": 'Kindle Paperwhite 11th gen (6.8") 1236x1648',
         "width": 1236,
         "height": 1648,
         "dpi": 300,
     },
-    "kindle11": {
+    "aluminium": {
+        "name": 'Kindle Aluminum (6") 1072x1448',
         "width": 1072,
         "height": 1448,
         "dpi": 300,
     },
-    "aluminium": {
+    "kindle12": {
+        "name": 'Kindle 12th gen (6") 1072x1448',
+        "width": 1072,
+        "height": 1448,
+        "dpi": 300,
+    },
+    "kindle11": {
+        "name": 'Kindle 11th gen (6") 1072x1448',
         "width": 1072,
         "height": 1448,
         "dpi": 300,
