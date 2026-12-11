@@ -324,13 +324,26 @@ def _fit_box_to_aspect_ratio(
     return (x0, y0, x1, y1)
 
 
+def crop_percentage(src_img: Image.Image, crop_box: tuple[int, int, int, int]) -> float:
+    src_w, src_h = src_img.size
+    src_area = src_w * src_h
+    if src_area == 0:
+        return 0.0
+
+    left, upper, right, lower = crop_box
+    crop_w = max(0, min(right, src_w) - max(0, min(left, src_w)))
+    crop_h = max(0, min(lower, src_h) - max(0, min(upper, src_h)))
+
+    return (crop_w * crop_h) / src_area * 100.0
+
+
 def _autocrop_image(
     src_img: Image.Image,
     *,
     crop_mode: Literal["keep_ratio", "full"] = "keep_ratio",
     ink_threshold: int = 200,
     padding: int = 0,
-    min_gap: int = 6,
+    min_gap: int = 4,
     min_activity: float = 0.002,
 ) -> Image.Image:
     """Apply legacy autocrop rules in memory, without encoding an intermediate image."""
@@ -381,6 +394,11 @@ def _autocrop_image(
         )
     else:
         crop_box = raw_box
+
+    percentage = crop_percentage(src_img, crop_box)
+    if percentage < 50.0:
+        return src_img
+
     return src_img.crop(crop_box)
 
 
@@ -432,7 +450,9 @@ def _load_page_raster_for_kdf(
     width, height = rgb_img.size
     left_edge_line = rgb_img.crop((0, 0, 1, height))
     right_edge_line = rgb_img.crop((width - 1, 0, width, height))
-    most_common_rgb_right, count_r = Counter(right_edge_line.getdata()).most_common(1)[0]
+    most_common_rgb_right, count_r = Counter(right_edge_line.getdata()).most_common(1)[
+        0
+    ]
     most_common_rgb_left, count_l = Counter(left_edge_line.getdata()).most_common(1)[0]
 
     if count_l > count_r:
