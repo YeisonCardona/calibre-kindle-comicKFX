@@ -29,6 +29,8 @@ from .devices import DEVICES
 
 MAX_PARALLEL_WORKERS = 6
 
+WINDOW_TITLE = "Generate Comic KFX - V{{VERSION}}"
+
 
 class GenerateComicKFXDialog(QDialog):
 
@@ -38,6 +40,8 @@ class GenerateComicKFXDialog(QDialog):
         self.ui = Ui_Dialog()
         self.ui.setupUi(self)
         self.set_files(files)
+
+        self.setWindowTitle(WINDOW_TITLE)
 
         self.ui.pushButton_deselect_all.clicked.connect(self.deselect_all_features)
         self.ui.groupBox_resize.toggled.connect(self.on_groupbox_resize_toggled)
@@ -283,7 +287,10 @@ class GenerateComicKFX(InterfaceAction):
 
         if not rows:
             info_dialog(
-                self.gui, "Generate Comic KFX", "Select a book first.", show=True
+                self.gui,
+                WINDOW_TITLE,
+                "Select a book first.",
+                show=True,
             )
             return
 
@@ -307,7 +314,7 @@ class GenerateComicKFX(InterfaceAction):
         if missing:
             info_dialog(
                 self.gui,
-                "Generate Comic KFX",
+                WINDOW_TITLE,
                 f"Missing CBZ for:\n{'\n'.join(missing)}",
                 show=True,
             )
@@ -367,7 +374,7 @@ class GenerateComicKFX(InterfaceAction):
         else:
             error_dialog(
                 self.gui,
-                "Generate Comic KFX",
+                WINDOW_TITLE,
                 f"Conversion failed:\n{message}",
                 show=True,
             )

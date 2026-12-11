@@ -84,6 +84,22 @@ if placeholder not in content:
 init_path.write_text(content.replace(placeholder, f"({version_tuple})"), encoding="utf-8")
 PY
 
+python3 - <<'PY' "$STAGE_DIR/ui.py" "$VERSION_TUPLE"
+import sys
+from pathlib import Path
+
+init_path = Path(sys.argv[1])
+version_tuple = sys.argv[2].replace(", ", ".")
+
+content = init_path.read_text(encoding="utf-8")
+placeholder = "{{VERSION}}"
+if placeholder not in content:
+    raise RuntimeError(f"Placeholder {placeholder} not found in {init_path}")
+
+init_path.write_text(content.replace(placeholder, f"{version_tuple}"), encoding="utf-8")
+PY
+
+
 # 6. Generate plugin ZIP from staging
 echo "Generating ${ZIP_FILE}..."
 (
