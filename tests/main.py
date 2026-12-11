@@ -1,4 +1,5 @@
 import importlib.util
+from itertools import chain
 import sys
 
 sys.path.append("../calibre-plugin")
@@ -71,9 +72,9 @@ output_path = Path("output")
 if not output_path.exists():
     output_path.mkdir()
 
-png_files = list(input_path.glob("*.png"))
+image_files = list(chain(input_path.glob("*.png"), input_path.glob("*.jpg")))
 
-for file_path in png_files:
+for file_path in image_files:
     raw, fmt, width, height, image = writer._load_page_raster_for_kdf(
         file_path,
         rotate_landscape_90=False,
