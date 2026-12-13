@@ -151,14 +151,14 @@ class ComicKfxWorker(QThread):
     def __init__(
         self,
         db,
-        cbz_items,
+        comic_items,
         options,
         runtime_lib_path,
         max_workers: int = MAX_PARALLEL_WORKERS,
     ):
         super().__init__()
         self.db = db
-        self.cbz_items = cbz_items  # List of tuples: (book_id, cbz_path)
+        self.comic_items = comic_items  # List of tuples: (book_id, cbz_path)
         self.options = options
         self.runtime_lib_path = runtime_lib_path
         self.max_workers = max_workers
@@ -174,7 +174,7 @@ class ComicKfxWorker(QThread):
             self.progress_updated.emit(message)
 
     def _convert_single_item(
-        self, convert_to_kfx, idx: int, total: int, book_id: int, cbz_file: str
+        self, convert_to_kfx, idx: int, total: int, book_id: int, comic_file: str
     ):
         with self._db_lock:
             mi = self.db.get_metadata(book_id)
@@ -188,7 +188,7 @@ class ComicKfxWorker(QThread):
             tmp_path = Path(tmp)
 
             convert_to_kfx(
-                Path(cbz_file),
+                Path(comic_file),
                 kfx_output_dir=tmp_path,
                 page_progression=self.options["page_progression"],
                 split_page_order=self.options["split_page_order"],
@@ -216,9 +216,9 @@ class ComicKfxWorker(QThread):
             self._prepare_runtime_libraries()
             from kckfxgen.pipeline import convert_to_kfx
 
-            total = len(self.cbz_items)
+            total = len(self.comic_items)
             if total == 0:
-                self.finished.emit(True, "No CBZ files to convert.")
+                self.finished.emit(True, "No CBZ or CBR files to convert.")
                 return
 
             errors = []
@@ -230,17 +230,17 @@ class ComicKfxWorker(QThread):
                         idx,
                         total,
                         book_id,
-                        cbz_file,
-                    ): (book_id, cbz_file)
-                    for idx, (book_id, cbz_file) in enumerate(self.cbz_items, 1)
+                        comic_file,
+                    ): (book_id, comic_file)
+                    for idx, (book_id, comic_file) in enumerate(self.comic_items, 1)
                 }
 
                 for future in as_completed(futures):
-                    _, cbz_file = futures[future]
+                    _, comic_file = futures[future]
                     try:
                         future.result()
                     except Exception as exc:
-                        errors.append(f"{Path(cbz_file).name}: {exc}")
+                        errors.append(f"{Path(comic_file).name}: {exc}")
 
             if errors:
                 self.finished.emit(
@@ -318,7 +318,7 @@ class GenerateComicKFX(InterfaceAction):
         book_ids = list(map(model.id, rows))
         db = self.gui.current_db.new_api
 
-        cbz_items = []
+        comic_items = []
         missing = []
 
         for book_id in book_ids:
@@ -327,7 +327,13 @@ class GenerateComicKFX(InterfaceAction):
             format_paths = {fmt: db.format_abspath(book_id, fmt) for fmt in formats}
 
             if "CBZ" in format_paths:
-                cbz_items.append((book_id, format_paths["CBZ"]))
+                comic_items.append((book_id, format_paths["CBZ"]))
+            elif "ZIP" in format_paths:
+                comic_items.append((book_id, format_paths["ZIP"]))
+            elif "CBR" in format_paths:
+                comic_items.append((book_id, format_paths["CBR"]))
+            elif "RAR" in format_paths:
+                comic_items.append((book_id, format_paths["RAR"]))
             else:
                 missing.append(mi.title)
 
@@ -335,15 +341,15 @@ class GenerateComicKFX(InterfaceAction):
             info_dialog(
                 self.gui,
                 WINDOW_TITLE,
-                f"Missing CBZ for:\n{'\n'.join(missing)}",
+                f"Missing CBZ or CBR for:\n{'\n'.join(missing)}",
                 show=True,
             )
-            if not cbz_items:
+            if not comic_items:
                 return
 
-        cbz_filenames = [Path(path).name for _, path in cbz_items]
+        comic_filenames = [Path(path).name for _, path in comic_items]
         dialog = GenerateComicKFXDialog(
-            files=cbz_filenames,
+            files=comic_filenames,
             parent=self.gui,
         )
 
@@ -365,7 +371,7 @@ class GenerateComicKFX(InterfaceAction):
 
             worker = ComicKfxWorker(
                 db=db,
-                cbz_items=cbz_items,
+                comic_items=comic_items,
                 options=options,
                 runtime_lib_path=runtime_lib_path,
                 max_workers=MAX_PARALLEL_WORKERS,
