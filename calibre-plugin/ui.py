@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Literal
 
+from PIL.ImImagePlugin import split
 from calibre.gui2 import error_dialog, info_dialog
 from calibre.gui2.actions import InterfaceAction
 from qt.core import (
@@ -71,10 +72,10 @@ class GenerateComicKFXDialog(QDialog):
             )
 
     def target(self):
-        if not self.ui.groupBox_resize.isChecked():
-            return None
-
         options = {"margin": self.ui.spinBox_option_margin.value()}
+
+        if not self.ui.groupBox_resize.isChecked():
+            return {"options": options, **DEVICES["none"]}
 
         if self.ui.radioButton_custom.isChecked():
             return {
@@ -193,6 +194,7 @@ class ComicKfxWorker(QThread):
                 page_progression=self.options["page_progression"],
                 split_page_order=self.options["split_page_order"],
                 page_spread_previews=True,
+                # split_spreads=True,
                 target=self.options["target"],
                 auto_crop_comic_page=self.options["auto_crop_comic_page"],
                 cde_content_type=self.options["content_type"],

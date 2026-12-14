@@ -226,6 +226,11 @@ def _images_to_kpf_zip(
             tmp_path / "_kckfxgen_facing_pages",
             page_order=split_page_order,
             cover_index=cover_index,
+            target=target,
+            rotate_landscape_90=rotate_landscape_90,
+            erase_colorsoft_rainbow=erase_colorsoft_rainbow,
+            rainbow_use_gpu=rainbow_use_gpu,
+            auto_crop_comic_page=auto_crop_comic_page,
         )
     elif split_spreads:
         from .spread_split import expand_spread_pages

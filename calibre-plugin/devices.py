@@ -72,4 +72,10 @@ DEVICES = {
         "height": 1448,
         "dpi": 300,
     },
+    "none": {
+        "name": "none",
+        "width": 0,
+        "height": 0,
+        "dpi": 0,
+    },
 }

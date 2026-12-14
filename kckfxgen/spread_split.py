@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """双页漫：空白正中胶缝、或中心窗口内检出「半页带」强分界且缝近几何中心、两侧相关性低时竖切；否则整图保留。
 
-数码拼页常见中缝略偏轴、正中心相邻列灰度相同，仅靠单列差会漏切；跨页单图可能在窗内有强竖线但离中心远（用 ``|x-cx|/w`` 排除）或缝两侧仍相关（用相关阈值排除）。"""
+数码拼页常见中缝略偏轴、正中心相邻列灰度相同，仅靠单列差会漏切；跨页单图可能在窗内有强竖线但离中心远（用 ``|x-cx|/w`` 排除）或缝两侧仍相关（用相关阈值排除）。
+"""
 
 from __future__ import annotations
 
 import logging
 import shutil
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Any
 
 import numpy as np
 from PIL import Image
@@ -217,12 +218,43 @@ def _save_split_page(im: Image.Image, path: Path) -> None:
         im.save(path)
 
 
+def process_facing_page(
+    image_path,
+    *,
+    rotate_landscape_90: bool,
+    erase_colorsoft_rainbow: bool,
+    rainbow_use_gpu: bool = False,
+    target: dict[str, Any],
+    auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
+):
+    from .kdf_writer import _load_page_raster_for_kdf
+
+    target["width"] = target["width"] * 2
+
+    _, _, _, _, image = _load_page_raster_for_kdf(
+        image_path,
+        rotate_landscape_90=rotate_landscape_90,
+        erase_colorsoft_rainbow=erase_colorsoft_rainbow,
+        rainbow_use_gpu=rainbow_use_gpu,
+        target=target,
+        auto_crop_comic_page=auto_crop_comic_page,
+        faicing=False,
+    )
+
+    return image
+
+
 def expand_landscape_pages_for_kdf(
     images: list[Path],
     out_dir: Path,
     *,
     page_order: SplitPageOrder = "right-left",
     cover_index: int = 0,
+    rotate_landscape_90: bool,
+    erase_colorsoft_rainbow: bool,
+    rainbow_use_gpu: bool = False,
+    target: dict[str, Any] | None = None,
+    auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
 ) -> tuple[list[Path], set[int], int]:
     """Split landscape pages into two page images for KDF facing-spread sections.
 
@@ -250,12 +282,24 @@ def expand_landscape_pages_for_kdf(
                 quantization = getattr(source, "quantization", None)
                 source_format = (source.format or src.suffix.lstrip(".")).lower()
                 image = source.copy()
+
         except (OSError, ValueError):
             logger.warning("No se pudo preparar la página para un spread: %s", src)
             if index == cover_index:
                 expanded_cover_index = len(expanded)
             expanded.append(src)
             continue
+
+        if target and target["name"] != "none":
+            image = process_facing_page(
+                src,
+                target=target.copy(),
+                rotate_landscape_90=rotate_landscape_90,
+                erase_colorsoft_rainbow=erase_colorsoft_rainbow,
+                rainbow_use_gpu=rainbow_use_gpu,
+                auto_crop_comic_page=auto_crop_comic_page,
+            )
+            width, height = image.size
 
         middle = width // 2
         left = image.crop((0, 0, middle, height))
@@ -270,7 +314,7 @@ def expand_landscape_pages_for_kdf(
             # Cropped JPEGs are re-encoded using the source quantization tables
             # when available; PNG crops remain lossless.
             suffix = ".png" if source_format == "png" else ".jpg"
-            target = out_dir / f"{index:0{pad}d}{tag}_{src.stem}{suffix}"
+            target_path = out_dir / f"{index:0{pad}d}{tag}_{src.stem}{suffix}"
             if suffix == ".jpg":
                 rgb = half.convert("RGB")
                 kwargs: dict[str, object] = {"optimize": True}
@@ -278,10 +322,10 @@ def expand_landscape_pages_for_kdf(
                     kwargs["qtables"] = quantization
                 else:
                     kwargs["quality"] = 95
-                rgb.save(target, "JPEG", **kwargs)
+                rgb.save(target_path, "JPEG", **kwargs)
             else:
-                half.save(target, "PNG", compress_level=3)
-            expanded.append(target)
+                half.save(target_path, "PNG", compress_level=3)
+            expanded.append(target_path)
 
     logger.info(
         "Preparadas %d páginas dobles como pares KDF (%d imágenes resultantes)",

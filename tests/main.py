@@ -60,6 +60,7 @@ def load_module_as(mod_name: str, module_file: Path, parent_pkg: str = "_kckfxge
 
 
 device = DEVICES["paperwhite12"]
+# device = DEVICES["none"]
 options = {"margin": 0}
 device["options"] = options
 

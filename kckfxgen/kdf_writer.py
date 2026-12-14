@@ -428,9 +428,8 @@ def _load_page_raster_for_kdf(
     erase_colorsoft_rainbow: bool,
     rainbow_use_gpu: bool = False,
     target: dict[str, Any] | None = None,  # New API argument replacing max_width.
-    auto_crop_comic_page: Literal[
-        False, "keep_ratio", "full"
-    ] = False,  # New API type/options.
+    auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
+    faicing: bool = False,
 ) -> tuple[bytes, str, int, int, Image.Image]:
     from .rainbow_artifacts_eraser import erase_rainbow_artifacts
 
@@ -445,6 +444,9 @@ def _load_page_raster_for_kdf(
         source.load()
         source_jpeg_kwargs = _jpeg_reencode_kwargs_from_source(source)
         working = source.copy()
+
+    if faicing or target["name"] == "none":
+        return raw, source_fmt, working.width, working.height, working
 
     rgb_img = working.convert("RGB")
     width, height = rgb_img.size
@@ -745,41 +747,24 @@ class ImageKdfWriter:
                             img_path,
                             image_paths[idx + 1],
                         )
+                        section_id, spm_list, res_ids, aux_ids = (
+                            self._add_facing_image_section(
+                                [img_path, image_paths[idx + 1]],
+                                virtual_panel_axis=virtual_panel_axis,
+                                rotate_landscape_90=rotate_landscape_90,
+                                erase_colorsoft_rainbow=erase_colorsoft_rainbow,
+                                preloaded_rasters=(
+                                    [pr, preloaded_rasters[idx + 1]]
+                                    if use_parallel_colorsoft
+                                    else None
+                                ),
+                                rainbow_use_gpu=rainbow_use_gpu,
+                                target=target,
+                                auto_crop_comic_page=auto_crop_comic_page,
+                            )
+                        )
                         if layout_view == "virtual":
-                            section_id, spm_list, res_ids, aux_ids = (
-                                self._add_facing_image_section(
-                                    [img_path, image_paths[idx + 1]],
-                                    virtual_panel_axis=virtual_panel_axis,
-                                    rotate_landscape_90=rotate_landscape_90,
-                                    erase_colorsoft_rainbow=erase_colorsoft_rainbow,
-                                    preloaded_rasters=(
-                                        [pr, preloaded_rasters[idx + 1]]
-                                        if use_parallel_colorsoft
-                                        else None
-                                    ),
-                                    rainbow_use_gpu=rainbow_use_gpu,
-                                    target=target,
-                                    auto_crop_comic_page=auto_crop_comic_page,
-                                )
-                            )
                             authoring_aux_ids.extend(aux_ids)
-                        else:
-                            section_id, spm_list, res_ids, _ = (
-                                self._add_facing_image_section(
-                                    [img_path, image_paths[idx + 1]],
-                                    virtual_panel_axis=virtual_panel_axis,
-                                    rotate_landscape_90=rotate_landscape_90,
-                                    erase_colorsoft_rainbow=erase_colorsoft_rainbow,
-                                    preloaded_rasters=(
-                                        [pr, preloaded_rasters[idx + 1]]
-                                        if use_parallel_colorsoft
-                                        else None
-                                    ),
-                                    rainbow_use_gpu=rainbow_use_gpu,
-                                    target=target,
-                                    auto_crop_comic_page=auto_crop_comic_page,
-                                )
-                            )
                         section_ids.append(section_id)
                         all_structure_ids[section_id] = spm_list
                         if idx == cover_idx or idx + 1 == cover_idx:
@@ -1170,6 +1155,7 @@ __SPREAD_FEATURE__
                         rainbow_use_gpu=rainbow_use_gpu,
                         target=target,
                         auto_crop_comic_page=auto_crop_comic_page,
+                        faicing=True,
                     )
                 )
             else:
