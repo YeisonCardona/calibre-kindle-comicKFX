@@ -46,7 +46,6 @@ class GenerateComicKFXDialog(QDialog):
 
         self.setWindowTitle(WINDOW_TITLE)
 
-        self.ui.pushButton_deselect_all.clicked.connect(self.deselect_all_features)
         self.ui.groupBox_resize.toggled.connect(self.on_groupbox_resize_toggled)
 
     def set_files(self, files):
@@ -110,18 +109,6 @@ class GenerateComicKFXDialog(QDialog):
         if self.ui.radioButton_pdoc.isChecked():
             return "PDOC"
         return "EBOOK"
-
-    def deselect_all_features(self):
-        radio_buttons = [
-            self.ui.radioButton_autocrop_original,
-            self.ui.radioButton_autocrop_device,
-        ]
-
-        for rb in radio_buttons:
-            prev_exclusive = rb.autoExclusive()
-            rb.setAutoExclusive(False)
-            rb.setChecked(False)
-            rb.setAutoExclusive(prev_exclusive)
 
     def on_groupbox_resize_toggled(self, checked: bool) -> None:
         rb = self.ui.radioButton_autocrop_device
