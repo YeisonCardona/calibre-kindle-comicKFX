@@ -341,7 +341,7 @@ def _autocrop_image(
     src_img: Image.Image,
     *,
     crop_mode: Literal["keep_ratio", "full"] = "keep_ratio",
-    ink_threshold: int = 200,
+    ink_threshold: int = 128,
     padding: int = 0,
     min_gap: int = 4,
     min_activity: float = 0.002,
