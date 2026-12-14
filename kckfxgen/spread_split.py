@@ -230,6 +230,7 @@ def process_facing_page(
     from .kdf_writer import _load_page_raster_for_kdf
 
     target["width"] = target["width"] * 2
+    target["height"] = target["height"] * 2
 
     _, _, _, _, image = _load_page_raster_for_kdf(
         image_path,
@@ -239,6 +240,7 @@ def process_facing_page(
         target=target,
         auto_crop_comic_page=auto_crop_comic_page,
         faicing=False,
+        faicing_rotate=True,
     )
 
     return image

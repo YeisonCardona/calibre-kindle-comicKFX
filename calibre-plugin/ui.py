@@ -56,6 +56,9 @@ class GenerateComicKFXDialog(QDialog):
     def set_devices(self, devices):
         for i, (name, device) in enumerate(devices.items()):
 
+            if name == "none":
+                continue
+
             setattr(
                 self.ui,
                 f"radioButton_{name}",

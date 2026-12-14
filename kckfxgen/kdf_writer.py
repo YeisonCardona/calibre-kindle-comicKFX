@@ -430,6 +430,7 @@ def _load_page_raster_for_kdf(
     target: dict[str, Any] | None = None,  # New API argument replacing max_width.
     auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
     faicing: bool = False,
+    faicing_rotate: bool = False,
 ) -> tuple[bytes, str, int, int, Image.Image]:
     from .rainbow_artifacts_eraser import erase_rainbow_artifacts
 
@@ -445,13 +446,17 @@ def _load_page_raster_for_kdf(
         source_jpeg_kwargs = _jpeg_reencode_kwargs_from_source(source)
         working = source.copy()
 
+    if faicing_rotate:
+        working = working.rotate(90, expand=True)
+
     if faicing or target["name"] == "none":
         return raw, source_fmt, working.width, working.height, working
 
+    w = 1
     rgb_img = working.convert("RGB")
     width, height = rgb_img.size
-    left_edge_line = rgb_img.crop((0, 0, 1, height))
-    right_edge_line = rgb_img.crop((width - 1, 0, width, height))
+    left_edge_line = rgb_img.crop((0, 0, w, height))
+    right_edge_line = rgb_img.crop((width - w, 0, width, height))
     most_common_rgb_right, count_r = Counter(right_edge_line.getdata()).most_common(1)[
         0
     ]
@@ -526,6 +531,9 @@ def _load_page_raster_for_kdf(
             working.width,
             working.height,
         )
+
+    if faicing_rotate:
+        working = working.rotate(-90, expand=True)
 
     im_width, im_height = working.size
     if ion_fmt == "jpg" and changed:
