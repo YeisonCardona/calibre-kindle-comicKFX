@@ -8,10 +8,18 @@ from devices import DEVICES
 
 from pathlib import Path
 from typing import Tuple, Union
-from PIL import Image, ImageColor
+from PIL import Image, ImageColor, ImageOps
 import numpy as np
 
 Color = Union[int, Tuple[int, int, int], Tuple[int, int, int, int], str]
+
+
+def is_landscape(file_path: str | Path) -> bool:
+    """Return True if the image is wider than it is tall after EXIF transpose."""
+    with Image.open(file_path) as img:
+        transposed = ImageOps.exif_transpose(img)
+        width, height = transposed.size
+    return width > height
 
 
 def replace_bg_color(
@@ -75,8 +83,63 @@ if not output_path.exists():
 
 image_files = list(chain(input_path.glob("*.png"), input_path.glob("*.jpg")))
 
+
 for file_path in image_files:
-    raw, fmt, width, height, image = writer._load_page_raster_for_kdf(
+
+    if (
+        file_path.stem.endswith("_portrait")
+        or file_path.stem.endswith("_right")
+        or file_path.stem.endswith("_left")
+    ):
+        continue
+
+    device_tmp = device.copy()
+
+    device_tmp["width"] = device_tmp["width"] * 2
+    device_tmp["height"] = device["height"] * 2
+
+    if is_landscape(file_path):
+        _, _, _, _, image = writer._load_page_raster_for_kdf(
+            file_path,
+            rotate_landscape_90=False,
+            erase_colorsoft_rainbow=False,
+            rainbow_use_gpu=False,
+            target=device_tmp,
+            # auto_crop_comic_page="keep_ratio",
+            auto_crop_comic_page="full",
+            faicing=False,
+            faicing_rotate=True,
+        )
+
+        tmp_path = file_path.with_stem(f"{file_path.stem}_portrait")
+        output_image = input_path / tmp_path.name
+
+        width, height = image.size
+        midpoint = width // 2
+
+        left_half = image.crop((0, 0, midpoint, height))
+        right_half = image.crop((midpoint, 0, width, height))
+
+        tmp_path = file_path.with_stem(f"{file_path.stem}_left")
+        left_half.save(input_path / tmp_path.name)
+
+        tmp_path = file_path.with_stem(f"{file_path.stem}_right")
+        right_half.save(input_path / tmp_path.name)
+
+        image = image.rotate(90, expand=True)
+        image.save(output_image)
+
+
+for file_path in image_files:
+
+    if is_landscape(file_path):
+        continue
+
+    faicing = False
+    if file_path.stem.endswith("_right") or file_path.stem.endswith("_left"):
+        faicing = True
+
+    _, _, _, _, image = writer._load_page_raster_for_kdf(
         file_path,
         rotate_landscape_90=False,
         erase_colorsoft_rainbow=False,
@@ -84,6 +147,7 @@ for file_path in image_files:
         target=device,
         # auto_crop_comic_page="keep_ratio",
         auto_crop_comic_page="full",
+        faicing=faicing,
     )
 
     output_image = output_path / file_path.name
