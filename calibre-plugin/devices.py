@@ -10,6 +10,7 @@ DEVICES = {
         "width": 1980,
         "height": 2640,
         "dpi": 300,
+        "color": True,
     },
     "scribe2": {
         "name": 'Kindle Scribe 1st  2nd gen (10.2") 1860x2480',
@@ -28,12 +29,14 @@ DEVICES = {
         "width": 1264,
         "height": 1680,
         "dpi": 300,
+        "color": True,
     },
     "colorsoft2": {
         "name": 'Kindle Colorsoft 2nd gen (7") 1264x1680',
         "width": 1264,
         "height": 1680,
         "dpi": 300,
+        "color": True,
     },
     "paperwhite12": {
         "name": 'Kindle Paperwhite 12th gen (7") 1264x1680',
@@ -47,6 +50,7 @@ DEVICES = {
         "width": 1264,
         "height": 1680,
         "dpi": 300,
+        "color": True,
     },
     "paperwhite11": {
         "name": 'Kindle Paperwhite 11th gen (6.8") 1236x1648',

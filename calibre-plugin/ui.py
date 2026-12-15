@@ -110,6 +110,32 @@ class GenerateComicKFXDialog(QDialog):
             return "PDOC"
         return "EBOOK"
 
+    def spread_options(self):
+        if self.ui.radioButton_spread_normal.isChecked():
+            return {
+                "page_spread_previews": False,
+                "split_spreads": False,
+                "rotate_landscape_90": False,
+            }
+        elif self.ui.radioButton_spread_split.isChecked():
+            return {
+                "page_spread_previews": False,
+                "split_spreads": True,
+                "rotate_landscape_90": False,
+            }
+        elif self.ui.radioButton_spread_preview.isChecked():
+            return {
+                "page_spread_previews": True,
+                "split_spreads": False,
+                "rotate_landscape_90": False,
+            }
+        elif self.ui.radioButton_spread_rotate.isChecked():
+            return {
+                "page_spread_previews": False,
+                "split_spreads": False,
+                "rotate_landscape_90": True,
+            }
+
     def on_groupbox_resize_toggled(self, checked: bool) -> None:
         rb = self.ui.radioButton_autocrop_device
         if not checked:
@@ -178,20 +204,40 @@ class ComicKfxWorker(QThread):
         with tempfile.TemporaryDirectory(prefix="comic_kfx_") as tmp:
             tmp_path = Path(tmp)
 
+            color_options = {}
+            if self.options["target"].get("color", False):
+                color_options = {
+                    "erase_colorsoft_rainbow": True,
+                    "colorsoft_page_workers": 3,
+                    "rainbow_use_gpu": True,
+                }
+
             convert_to_kfx(
                 Path(comic_file),
                 kfx_output_dir=tmp_path,
-                page_progression=self.options["page_progression"],
-                split_page_order=self.options["split_page_order"],
-                page_spread_previews=True,
-                # split_spreads=True,
+                #
+                # Kindle
                 target=self.options["target"],
-                auto_crop_comic_page=self.options["auto_crop_comic_page"],
                 cde_content_type=self.options["content_type"],
                 layout_view="virtual",
+                #
+                # Cropping
+                auto_crop_comic_page=self.options["auto_crop_comic_page"],
+                #
+                # Read direction
+                split_page_order=self.options["split_page_order"],
+                page_progression=self.options["page_progression"],
+                #
+                # Book metadata
                 book_title=book_title,
                 book_author=book_author,
                 book_publisher=book_publisher,
+                #
+                # Double pages
+                **self.options["spread_options"],
+                #
+                # Colorsoft
+                **color_options,
             )
 
             kfx_file = next(tmp_path.rglob("*.kfx"), None)
@@ -354,6 +400,7 @@ class GenerateComicKFX(InterfaceAction):
                 "content_type": dialog.content_type(),
                 "target": dialog.target(),
                 "auto_crop_comic_page": dialog.auto_crop_comic_page(),
+                "spread_options": dialog.spread_options(),
             }
 
             runtime_lib_path = self._get_lib_path()

@@ -93,41 +93,44 @@ for file_path in image_files:
     ):
         continue
 
+    if not is_landscape(file_path):
+        continue
+
     device_tmp = device.copy()
 
     device_tmp["width"] = device_tmp["width"] * 2
     device_tmp["height"] = device["height"] * 2
 
-    if is_landscape(file_path):
-        _, _, _, _, image = writer._load_page_raster_for_kdf(
-            file_path,
-            rotate_landscape_90=False,
-            erase_colorsoft_rainbow=False,
-            rainbow_use_gpu=False,
-            target=device_tmp,
-            # auto_crop_comic_page="keep_ratio",
-            auto_crop_comic_page="full",
-            faicing=False,
-            faicing_rotate=True,
-        )
+    _, _, _, _, image = writer._load_page_raster_for_kdf(
+        file_path,
+        rotate_landscape_90=False,
+        erase_colorsoft_rainbow=False,
+        rainbow_use_gpu=False,
+        target=device_tmp,
+        # auto_crop_comic_page="keep_ratio",
+        auto_crop_comic_page="full",
+        faicing=False,
+        faicing_rotate=True,
+        bg_color=(146, 209, 195),
+    )
 
-        tmp_path = file_path.with_stem(f"{file_path.stem}_portrait")
-        output_image = input_path / tmp_path.name
+    tmp_path = file_path.with_stem(f"{file_path.stem}_portrait")
+    output_image = input_path / tmp_path.name
 
-        width, height = image.size
-        midpoint = width // 2
+    width, height = image.size
+    midpoint = width // 2
 
-        left_half = image.crop((0, 0, midpoint, height))
-        right_half = image.crop((midpoint, 0, width, height))
+    left_half = image.crop((0, 0, midpoint, height))
+    right_half = image.crop((midpoint, 0, width, height))
 
-        tmp_path = file_path.with_stem(f"{file_path.stem}_left")
-        left_half.save(input_path / tmp_path.name)
+    tmp_path = file_path.with_stem(f"{file_path.stem}_left")
+    left_half.save(input_path / tmp_path.name)
 
-        tmp_path = file_path.with_stem(f"{file_path.stem}_right")
-        right_half.save(input_path / tmp_path.name)
+    tmp_path = file_path.with_stem(f"{file_path.stem}_right")
+    right_half.save(input_path / tmp_path.name)
 
-        image = image.rotate(90, expand=True)
-        image.save(output_image)
+    image = image.rotate(90, expand=True)
+    image.save(output_image)
 
 
 for file_path in image_files:
@@ -148,6 +151,7 @@ for file_path in image_files:
         # auto_crop_comic_page="keep_ratio",
         auto_crop_comic_page="full",
         faicing=faicing,
+        bg_color=(180, 126, 179),
     )
 
     output_image = output_path / file_path.name

@@ -427,10 +427,11 @@ def _load_page_raster_for_kdf(
     rotate_landscape_90: bool,
     erase_colorsoft_rainbow: bool,
     rainbow_use_gpu: bool = False,
-    target: dict[str, Any] | None = None,  # New API argument replacing max_width.
+    target: dict[str, Any] | None = None,
     auto_crop_comic_page: Literal[False, "keep_ratio", "full"] = False,
     faicing: bool = False,
     faicing_rotate: bool = False,
+    bg_color: tuple[int, int, int] | None = None,
 ) -> tuple[bytes, str, int, int, Image.Image]:
     from .rainbow_artifacts_eraser import erase_rainbow_artifacts
 
@@ -452,20 +453,25 @@ def _load_page_raster_for_kdf(
     if faicing or target["name"] == "none":
         return raw, source_fmt, working.width, working.height, working
 
-    w = 1
-    rgb_img = working.convert("RGB")
-    width, height = rgb_img.size
-    left_edge_line = rgb_img.crop((0, 0, w, height))
-    right_edge_line = rgb_img.crop((width - w, 0, width, height))
-    most_common_rgb_right, count_r = Counter(right_edge_line.getdata()).most_common(1)[
-        0
-    ]
-    most_common_rgb_left, count_l = Counter(left_edge_line.getdata()).most_common(1)[0]
-
-    if count_l > count_r:
-        most_common_rgb = most_common_rgb_left
+    if bg_color:
+        most_common_rgb = bg_color
     else:
-        most_common_rgb = most_common_rgb_right
+        w = 1
+        rgb_img = working.convert("RGB")
+        width, height = rgb_img.size
+        left_edge_line = rgb_img.crop((0, 0, w, height))
+        right_edge_line = rgb_img.crop((width - w, 0, width, height))
+        most_common_rgb_right, count_r = Counter(right_edge_line.getdata()).most_common(
+            1
+        )[0]
+        most_common_rgb_left, count_l = Counter(left_edge_line.getdata()).most_common(
+            1
+        )[0]
+
+        if count_l > count_r:
+            most_common_rgb = most_common_rgb_left
+        else:
+            most_common_rgb = most_common_rgb_right
 
     changed = False
     if auto_crop_comic_page:
@@ -556,6 +562,20 @@ def _load_page_raster_for_kdf(
     return image_bytes, ion_fmt, im_width, im_height, final_image
 
 
+# def get_complement(
+#     color: tuple[int, int, int], tolerance: int = 10
+# ) -> tuple[int, int, int]:
+#     """Return RGB complement, ensuring high contrast when the input color is gray."""
+#     r, g, b = color
+#     is_gray = (max(r, g, b) - min(r, g, b)) <= tolerance
+#
+#     if is_gray:
+#         luminance = (r + g + b) / 3
+#         return (0, 0, 0) if luminance >= 128 else (255, 255, 255)
+#
+#     return (255 - r, 255 - g, 255 - b)
+
+
 def _parallel_raster_row(
     task: tuple[
         Path,
@@ -619,7 +639,7 @@ class ImageKdfWriter:
         page_progression: Literal["ltr", "rtl"] = "ltr",
         layout_view: Literal["fixed", "virtual"] = "fixed",
         virtual_panel_axis: Literal["vertical", "horizontal"] = "vertical",
-        target: dict[str, Any] | None = None,  # New API argument replacing max_width.
+        target: dict[str, Any] | None = None,
         auto_crop_comic_page: Literal[
             False, "keep_ratio", "full"
         ] = False,  # New API crop options.
@@ -733,6 +753,7 @@ class ImageKdfWriter:
                 while idx < len(image_paths):
                     img_path = image_paths[idx]
                     page_no = idx + 1
+
                     if (
                         page_no == 1
                         or page_no == total_pages
@@ -1129,7 +1150,7 @@ __SPREAD_FEATURE__
             list[tuple[bytes, str, int, int, Image.Image] | None] | None
         ),  # New API: decoded image in the cached raster.
         rainbow_use_gpu: bool,
-        target: dict[str, Any] | None,  # New API argument replacing max_width.
+        target: dict[str, Any] | None,
         auto_crop_comic_page: Literal[
             False, "keep_ratio", "full"
         ],  # New API crop options.
@@ -1337,7 +1358,7 @@ __SPREAD_FEATURE__
             tuple[bytes, str, int, int, Image.Image] | None
         ) = None,  # New API: decoded image in the cached raster.
         rainbow_use_gpu: bool = False,
-        target: dict[str, Any] | None = None,  # New API argument replacing max_width.
+        target: dict[str, Any] | None = None,
         auto_crop_comic_page: Literal[
             False, "keep_ratio", "full"
         ] = False,  # New API crop options.
@@ -1526,7 +1547,7 @@ __SPREAD_FEATURE__
             tuple[bytes, str, int, int, Image.Image] | None
         ) = None,  # New API: decoded image in the cached raster.
         rainbow_use_gpu: bool = False,
-        target: dict[str, Any] | None = None,  # New API argument replacing max_width.
+        target: dict[str, Any] | None = None,
         auto_crop_comic_page: Literal[
             False, "keep_ratio", "full"
         ] = False,  # New API crop options.
