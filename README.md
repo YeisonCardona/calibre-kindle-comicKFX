@@ -103,7 +103,7 @@ Double-page spreads also include a popup that allows you to view the entire page
 
 ![Landscape view](assets/page_landscape.png)
 
-## Additional KFK Features
+## Additional KFX Features
 
 The KFX format also provides access to additional Kindle features, enhancing the reading experience.
 
