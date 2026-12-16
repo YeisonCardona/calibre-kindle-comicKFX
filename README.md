@@ -41,7 +41,7 @@ Key features include:
 
 ## Installation
 
-1. Download `generate_comic_kfx.zip`.
+1. Download `generate_comic_kfx-vx.x.x.zip`.
 2. Open Calibre and navigate to **Preferences > Advanced > Plugins**.
 3. Click **Load plugin from file**.
 4. Select the downloaded `.zip` file.
